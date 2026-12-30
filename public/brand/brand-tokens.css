@@ -1,0 +1,29 @@
+:root {
+  /* BizVoxa core brand */
+  --bizvoxa-ink: #101828;
+  --bizvoxa-teal: #009F88;
+  --bizvoxa-teal-bright: #00BFA6;
+  --bizvoxa-blue: #4F7DFF;
+  --bizvoxa-gradient: linear-gradient(135deg, #00BFA6 0%, #4F7DFF 100%);
+
+  /* Interface surfaces and text */
+  --bizvoxa-bg: #F7F9FC;
+  --bizvoxa-surface: #FFFFFF;
+  --bizvoxa-text: #182230;
+  --bizvoxa-muted: #667085;
+  --bizvoxa-border: #E4E9F0;
+
+  /* Dark interface */
+  --bizvoxa-dark-bg: #0B1220;
+  --bizvoxa-dark-surface: #121D2D;
+  --bizvoxa-dark-text: #F5F8FC;
+  --bizvoxa-dark-muted: #A7B2C2;
+  --bizvoxa-dark-border: #263449;
+}
+
+/* Example primary action */
+.bizvoxa-button-primary {
+  color: #FFFFFF;
+  background: var(--bizvoxa-gradient);
+  border: 0;
+}

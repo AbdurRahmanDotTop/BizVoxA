@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80" role="img" aria-labelledby="title desc">
+  <title id="title">BizVoxa icon</title>
+  <desc id="desc">A gradient conversation bubble containing a clean V-shaped signal, representing intelligent business conversations.</desc>
+  <defs>
+    <linearGradient id="bizvoxa-gradient" x1="8" y1="66" x2="72" y2="12" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#00BFA6"/>
+      <stop offset="1" stop-color="#4F7DFF"/>
+    </linearGradient>
+  </defs>
+  <path d="M20 10.5h40A13.5 13.5 0 0 1 73.5 24v24A13.5 13.5 0 0 1 60 61.5H43.8L27.5 74V61.5H20A13.5 13.5 0 0 1 6.5 48V24A13.5 13.5 0 0 1 20 10.5Z" fill="url(#bizvoxa-gradient)"/>
+  <path d="M22.5 28.5 38.9 50.2a1.4 1.4 0 0 0 2.3-.1l16.3-23" fill="none" stroke="#FFFFFF" stroke-width="7.2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

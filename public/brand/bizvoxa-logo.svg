@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 88" role="img" aria-labelledby="title desc">
+  <title id="title">BizVoxa</title>
+  <desc id="desc">BizVoxa brand logo: a gradient conversation bubble with a white V signal, paired with the BizVoxa wordmark.</desc>
+  <defs>
+    <linearGradient id="bizvoxa-gradient" x1="8" y1="66" x2="72" y2="12" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#00BFA6"/>
+      <stop offset="1" stop-color="#4F7DFF"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(2 4)">
+    <path d="M20 10.5h40A13.5 13.5 0 0 1 73.5 24v24A13.5 13.5 0 0 1 60 61.5H43.8L27.5 74V61.5H20A13.5 13.5 0 0 1 6.5 48V24A13.5 13.5 0 0 1 20 10.5Z" fill="url(#bizvoxa-gradient)"/>
+    <path d="M22.5 28.5 38.9 50.2a1.4 1.4 0 0 0 2.3-.1l16.3-23" fill="none" stroke="#FFFFFF" stroke-width="7.2" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <text x="94" y="58" font-family="Manrope, Inter, 'Segoe UI', Arial, sans-serif" font-size="43" font-weight="800" letter-spacing="-1.7">
+    <tspan fill="#101828">Biz</tspan><tspan fill="#009F88">Voxa</tspan>
+  </text>
+</svg>
