@@ -2097,6 +2097,10 @@
         "dark": "oscuro"
       },
       "themes": {
+        "bizvoxa": {
+          "name": "BizVoxa Teal",
+          "tagline": "Paleta oficial de BizVoxa (#009F88 / #00BFA6 / #4F7DFF)."
+        },
         "violet": {
           "name": "Violeta",
           "tagline": "El predeterminado: transmite confianza con un toque divertido."

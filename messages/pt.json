@@ -2097,6 +2097,10 @@
         "dark": "escuro"
       },
       "themes": {
+        "bizvoxa": {
+          "name": "BizVoxa Teal",
+          "tagline": "Paleta oficial da BizVoxa (#009F88 / #00BFA6 / #4F7DFF)."
+        },
         "violet": {
           "name": "Violeta",
           "tagline": "O padrão — transmite confiança com um toque descontraído."

@@ -33,7 +33,11 @@ export function CodeBlock({ code, label }: { code: string; label?: string }) {
           {label}
         </figcaption>
       )}
-      <pre className="overflow-x-auto p-4 font-mono text-xs leading-6 text-[#F5F8FC]">
+      <pre
+        tabIndex={0}
+        aria-label={label ?? 'Code sample'}
+        className="overflow-x-auto p-4 font-mono text-xs leading-6 text-[#F5F8FC] focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[#00BFA6]"
+      >
         <code>{code}</code>
       </pre>
     </figure>

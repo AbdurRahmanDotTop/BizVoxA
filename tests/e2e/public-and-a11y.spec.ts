@@ -1,0 +1,66 @@
+import { test, expect } from '@playwright/test';
+import AxeBuilder from '@axe-core/playwright';
+
+const PUBLIC_P0_ROUTES = [
+  '/',
+  '/pricing',
+  '/platform',
+  '/whatsapp-business-api',
+  '/whatsapp-marketing',
+  '/shared-inbox-crm',
+  '/automation-chatbots',
+  '/ai-agents',
+  '/appointment-booking',
+  '/payments-qr',
+  '/integrations',
+  '/about',
+  '/contact',
+  '/book-demo',
+  '/privacy',
+  '/terms',
+  '/acceptable-use',
+  '/refund-cancellation',
+];
+
+for (const route of PUBLIC_P0_ROUTES) {
+  test(`public route ${route} renders cleanly and passes axe WCAG AA`, async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(String(e)));
+
+    const res = await page.goto(route, { waitUntil: 'domcontentloaded' });
+    expect(res?.status()).toBe(200);
+    await expect(page.locator('footer')).toContainText('421605');
+    await expect(page.locator('footer')).toContainText('Support@BizVoxa.Top');
+
+    const results = await new AxeBuilder({ page })
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
+      .analyze();
+    const serious = results.violations.filter(
+      (v) => v.impact === 'critical' || v.impact === 'serious'
+    );
+    expect(serious, JSON.stringify(serious, null, 2)).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+}
+
+test('pricing toggle & public CMS endpoint expose zero invented rupee prices or unlimited claims', async ({ page, request }) => {
+  await page.goto('/pricing');
+  await page.getByRole('button', { name: 'Annual' }).click();
+  await expect(page.getByText(/Admin-set annual price pending/i).first()).toBeVisible();
+
+  const api = await request.get('/api/public/cms/pricing');
+  expect(api.status()).toBe(200);
+  const data = await api.json();
+  expect(data.plans).toHaveLength(5);
+  expect(data.services).toHaveLength(18);
+  expect(data.faqs).toHaveLength(16);
+  for (const p of data.plans) {
+    expect(p.monthlyPriceMinor).toBeNull();
+  }
+});
+
+test('interactive booking seat selector updates selected seat', async ({ page }) => {
+  await page.goto('/appointment-booking');
+  await page.getByRole('radio', { name: /Seat 2/i }).click();
+  await expect(page.getByText('Consultation · S2')).toBeVisible();
+});

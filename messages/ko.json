@@ -2097,6 +2097,10 @@
         "dark": "다크"
       },
       "themes": {
+        "bizvoxa": {
+          "name": "BizVoxa Teal",
+          "tagline": "BizVoxa 공식 팔레트 (#009F88 / #00BFA6 / #4F7DFF)."
+        },
         "violet": {
           "name": "바이올렛",
           "tagline": "자신감에 경쾌함을 더한 기본 테마입니다."

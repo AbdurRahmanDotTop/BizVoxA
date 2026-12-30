@@ -45,7 +45,7 @@ export function PricingSection({
             onClick={() => setInterval('monthly')}
             className={`rounded-md px-3.5 py-1.5 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-[#008673] ${
               interval === 'monthly'
-                ? 'bg-[#008673] text-white'
+                ? 'bg-[#006B5C] text-white'
                 : 'text-[#475467] hover:bg-muted'
             }`}
           >
@@ -57,7 +57,7 @@ export function PricingSection({
             onClick={() => setInterval('annual')}
             className={`rounded-md px-3.5 py-1.5 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-[#008673] ${
               interval === 'annual'
-                ? 'bg-[#008673] text-white'
+                ? 'bg-[#006B5C] text-white'
                 : 'text-[#475467] hover:bg-muted'
             }`}
           >
@@ -106,7 +106,7 @@ export function PricingSection({
               href={plan.isCustomQuote ? '/contact' : '/signup'}
               className={`mt-6 inline-flex items-center justify-center rounded-lg px-4 py-2 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#008673] ${
                 plan.highlighted
-                  ? 'bg-[#008673] text-white hover:bg-[#006F60]'
+                  ? 'bg-[#006B5C] text-white hover:bg-[#00584B]'
                   : 'border border-border bg-card text-[#101828] hover:bg-muted'
               }`}
             >
@@ -125,14 +125,14 @@ export function PricingSection({
           <p className="mt-1 text-xs text-[#475467]">
             These fees are paid directly to each provider under your own account and are not hidden inside BizVoxa subscriptions.
           </p>
-          <dl className="mt-4 space-y-3 text-sm">
+          <ul className="mt-4 space-y-3 text-sm">
             {passThroughDisclosures.map((item) => (
-              <div key={item.id} className="rounded-lg border border-border/70 bg-background p-3">
-                <dt className="font-semibold text-[#101828]">{item.label}</dt>
-                <dd className="mt-0.5 text-xs text-[#475467]">{item.detail}</dd>
-              </div>
+              <li key={item.id} className="rounded-lg border border-border/70 bg-background p-3">
+                <p className="font-semibold text-[#101828]">{item.label}</p>
+                <p className="mt-0.5 text-xs text-[#475467]">{item.detail}</p>
+              </li>
             ))}
-          </dl>
+          </ul>
         </section>
 
         <section className="rounded-xl border border-border bg-card p-6">
@@ -142,23 +142,27 @@ export function PricingSection({
           <p className="mt-1 text-xs text-[#475467]">
             Optional capacity packs offered by BizVoxa on top of your base workspace plan.
           </p>
-          <dl className="mt-4 space-y-3 text-sm">
+          <ul className="mt-4 space-y-3 text-sm">
             {addons.map((addon) => (
-              <div key={addon.id} className="rounded-lg border border-border/70 bg-background p-3">
+              <li key={addon.id} className="rounded-lg border border-border/70 bg-background p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <dt className="font-semibold text-[#101828]">{addon.name}</dt>
+                  <p className="font-semibold text-[#101828]">{addon.name}</p>
                   <span className="font-mono text-[11px] text-[#005144]">{addon.priceLabel}</span>
                 </div>
-                <dd className="mt-0.5 text-xs text-[#475467]">{addon.description}</dd>
-              </div>
+                <p className="mt-0.5 text-xs text-[#475467]">{addon.description}</p>
+              </li>
             ))}
-          </dl>
+          </ul>
         </section>
       </div>
 
       {/* Responsive Comparison Matrix */}
       {showFullComparison && (
-        <section className="overflow-x-auto rounded-xl border border-border bg-card">
+        <section
+          tabIndex={0}
+          aria-label="Plan feature comparison table"
+          className="overflow-x-auto rounded-xl border border-border bg-card focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#006B5C]"
+        >
           <table className="w-full min-w-[720px] text-left text-sm">
             <thead className="border-b border-border bg-background text-xs uppercase text-[#475467]">
               <tr>

@@ -58,7 +58,7 @@ export default function HomePage() {
             <div className="mt-7 flex flex-wrap gap-3">
               <Link
                 href="/signup"
-                className="inline-flex items-center gap-2 rounded-lg bg-[#008673] px-5 py-3 text-sm font-semibold text-white hover:bg-[#006F60] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#008673]"
+                className="inline-flex items-center gap-2 rounded-lg bg-[#006B5C] px-5 py-3 text-sm font-semibold text-white hover:bg-[#00584B] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#006B5C]"
               >
                 Get Started
                 <ArrowRight className="h-4 w-4" aria-hidden="true" />
@@ -103,7 +103,7 @@ export default function HomePage() {
       {/* Mandatory All 18 Service Families Overview */}
       <section id="services" className="mx-auto max-w-7xl px-4 py-16 sm:px-6 lg:px-8">
         <div className="max-w-2xl">
-          <p className="text-xs font-bold tracking-wider text-[#008673] uppercase">
+          <p className="text-xs font-bold tracking-wider text-[#006B5C] uppercase">
             Complete Business Solution Platform
           </p>
           <h2 className="mt-2 text-2xl font-extrabold tracking-tight text-[#101828] sm:text-4xl">
@@ -163,7 +163,7 @@ export default function HomePage() {
       {/* Mandatory Pricing Section */}
       <section id="pricing" className="mx-auto max-w-7xl px-4 py-16 sm:px-6 lg:px-8">
         <div className="mb-10 max-w-2xl">
-          <p className="text-xs font-bold tracking-wider text-[#008673] uppercase">
+          <p className="text-xs font-bold tracking-wider text-[#006B5C] uppercase">
             Transparent Pricing Structure
           </p>
           <h2 className="mt-2 text-2xl font-extrabold tracking-tight text-[#101828] sm:text-4xl">
