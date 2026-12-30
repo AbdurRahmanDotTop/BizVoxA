@@ -10,6 +10,9 @@ import { useUnreadNotifications } from "@/hooks/use-unread-notifications";
 import {
   Bell,
   Bot,
+  Building2,
+  CalendarDays,
+  CreditCard,
   Crown,
   GitBranch,
   LayoutDashboard,
@@ -18,6 +21,7 @@ import {
   Radio,
   Settings,
   Shield,
+  ShoppingBag,
   User,
   UserCog,
   Users,
@@ -26,6 +30,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
+import { BizVoxaLogo } from "@/components/bizvoxa/bizvoxa-logo";
 import type { AccountRole } from "@/lib/auth/roles";
 
 // Per-role chip metadata used in the sidebar's account strip + the
@@ -41,7 +46,7 @@ const ROLE_CHIP: Record<
     labelKey: "roleOwner",
     // Amber: scarce, immutable, "the boss" — gets visual emphasis.
     className:
-      "border-amber-500/40 bg-amber-500/10 text-amber-300",
+      "border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300",
   },
   admin: {
     icon: Shield,
@@ -99,6 +104,10 @@ const navItems: NavItem[] = [
   { href: "/automations", labelKey: "automations", icon: Zap },
   { href: "/flows", labelKey: "flows", icon: Workflow, beta: true },
   { href: "/agents", labelKey: "aiAgents", icon: Bot },
+  { href: "/bookings", labelKey: "bookings", icon: CalendarDays, beta: true },
+  { href: "/payments", labelKey: "payments", icon: CreditCard, beta: true },
+  { href: "/commerce", labelKey: "commerce", icon: ShoppingBag },
+  { href: "/agency", labelKey: "agency", icon: Building2, beta: true },
 ];
 
 const bottomNavItems = [
@@ -188,10 +197,8 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
             close button is hidden since the sidebar is always-visible. */}
         <div className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-border px-4">
           <Link href="/dashboard" className="flex items-center gap-2">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary text-primary-foreground">
-              <MessageSquare className="h-4 w-4" />
-            </div>
-            <span className="text-sm font-semibold text-foreground">
+            <BizVoxaLogo variant="icon" className="h-8 w-8" />
+            <span className="text-sm font-bold tracking-tight text-foreground">
               {t("title")}
             </span>
           </Link>
@@ -211,7 +218,8 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
             {navItems.map((item) => {
               const isActive =
                 pathname === item.href ||
-                (item.href !== "/dashboard" && pathname.startsWith(item.href));
+                (item.href !== "/dashboard" &&
+                  pathname.startsWith(`${item.href}/`));
 
               const showUnreadDot =
                 item.href === "/inbox" && totalUnread > 0 && !isActive;
@@ -240,7 +248,7 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
                     {item.beta && (
                       <span
                         aria-label={t("beta")}
-                        className="rounded-full border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-amber-300"
+                        className="rounded-full border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-amber-800 dark:text-amber-300"
                       >
                         {t("beta")}
                       </span>

@@ -1,4 +1,33 @@
-# wacrm — open-source WhatsApp CRM
+# BizVoxa — Complete Business Solution Platform
+
+> Multi-tenant SaaS built on top of the MIT-licensed upstream **WACRM v0.8.2**
+> foundation (Copyright (c) 2026 Arnas Donauskas — see [LICENSES.md](./LICENSES.md)).
+> All documentation, PRDs, audits, architecture diagrams, runbooks, and open
+> decisions live in [`../docs/`](../docs/README.md).
+
+- **Implementation Status:** [`../docs/STATUS.md`](../docs/STATUS.md)
+- **Master Roadmap (55 steps, P0–P10):** [`../docs/01-Roadmap/MASTER-ROADMAP.md`](../docs/01-Roadmap/MASTER-ROADMAP.md)
+- **Hosting Decision (ADR-001):** [`../docs/03-Architecture/ADR-001-Hosting.md`](../docs/03-Architecture/ADR-001-Hosting.md)
+- **Architecture & Threat Model:** [`../docs/03-Architecture/ARCHITECTURE.md`](../docs/03-Architecture/ARCHITECTURE.md) · [`SECURITY-THREAT-MODEL.md`](../docs/03-Architecture/SECURITY-THREAT-MODEL.md) · [`DATA-MODEL.md`](../docs/03-Architecture/DATA-MODEL.md)
+- **Runbooks & Open Owner Decisions:** [`../docs/03-Architecture/RUNBOOKS.md`](../docs/03-Architecture/RUNBOOKS.md) · [`OPEN-DECISIONS.md`](../docs/03-Architecture/OPEN-DECISIONS.md)
+- **Support:** `Support@BizVoxa.Top` | `+91 7542908913` / `+91 7320085578` | Titwala, Kalyan, Mumbai, Maharashtra, India - 421605
+
+**Verification commands (Windows PowerShell):**
+```powershell
+npm.cmd run lint
+npm.cmd run typecheck
+npm.cmd test
+npm.cmd run build
+# Copy static assets for standalone Playwright server:
+Copy-Item -Recurse -Force public .next/standalone/public
+Copy-Item -Recurse -Force .next/static .next/standalone/.next/static
+npx.cmd playwright test --reporter=list
+npm.cmd audit --omit=dev
+```
+
+---
+
+## Upstream Foundation README (`wacrm` v0.8.2, MIT)
 
 > Free, MIT-licensed, self-hosted CRM for WhatsApp® — shared inbox,
 > contacts, sales pipelines, broadcasts, and no-code automations on the

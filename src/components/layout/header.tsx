@@ -26,13 +26,19 @@ const pageTitles: Record<string, string> = {
   "/pipelines": "pipelines",
   "/broadcasts": "broadcasts",
   "/automations": "automations",
+  "/flows": "flows",
+  "/agents": "aiAgents",
+  "/bookings": "bookings",
+  "/payments": "payments",
+  "/commerce": "commerce",
+  "/agency": "agency",
   "/settings": "settings",
 };
 
 function getPageTitleKey(pathname: string): string {
   if (pageTitles[pathname]) return pageTitles[pathname];
-  const match = Object.entries(pageTitles).find(([path]) =>
-    pathname.startsWith(path),
+  const match = Object.entries(pageTitles).find(
+    ([path]) => pathname === path || pathname.startsWith(`${path}/`),
   );
   return match ? match[1] : "dashboard";
 }

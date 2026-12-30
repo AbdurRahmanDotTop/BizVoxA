@@ -72,8 +72,14 @@ export async function middleware(request: NextRequest) {
   // Protected pages - redirect to login if not authenticated
   // Every top-level route under src/app/(dashboard)/ belongs here —
   // middleware.test.ts reads that directory and fails on a missing one.
-  const protectedPaths = ['/dashboard', '/inbox', '/contacts', '/pipelines', '/broadcasts', '/automations', '/flows', '/agents', '/notifications', '/settings', '/admin']
-  if (!user && protectedPaths.some(path => request.nextUrl.pathname.startsWith(path))) {
+  const protectedPaths = ['/dashboard', '/inbox', '/contacts', '/pipelines', '/broadcasts', '/automations', '/flows', '/agents', '/notifications', '/settings', '/admin', '/bookings', '/payments', '/commerce', '/agency']
+  const isPublicPaymentResult = request.nextUrl.pathname.startsWith('/payments/result/')
+  const isProtected =
+    !isPublicPaymentResult &&
+    protectedPaths.some(
+      path => request.nextUrl.pathname === path || request.nextUrl.pathname.startsWith(`${path}/`)
+    )
+  if (!user && isProtected) {
     const url = request.nextUrl.clone()
     url.pathname = '/login'
     return withRefreshedCookies(NextResponse.redirect(url))

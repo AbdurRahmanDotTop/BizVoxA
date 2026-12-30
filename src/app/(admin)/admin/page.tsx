@@ -32,7 +32,7 @@ export default async function SuperAdminDashboardPage() {
           </p>
           <Link
             href="/dashboard"
-            className="mt-6 inline-flex rounded-lg bg-[#008673] px-4 py-2 text-sm font-semibold text-white hover:opacity-95"
+            className="mt-6 inline-flex rounded-lg bg-[#006B5C] px-4 py-2 text-sm font-semibold text-white hover:opacity-95"
           >
             Return to workspace
           </Link>
@@ -47,7 +47,7 @@ export default async function SuperAdminDashboardPage() {
     <main className="mx-auto max-w-7xl px-6 py-10">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <p className="text-xs font-semibold tracking-wider text-[#008673] uppercase">
+          <p className="text-xs font-semibold tracking-wider text-[#006B5C] uppercase">
             BizVoxa Platform Control Plane
           </p>
           <h1 className="mt-1 text-3xl font-extrabold tracking-tight text-foreground">
@@ -55,7 +55,7 @@ export default async function SuperAdminDashboardPage() {
           </h1>
         </div>
         <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1 text-xs font-semibold text-muted-foreground">
-          <ShieldCheck className="h-3.5 w-3.5 text-[#008673]" />
+          <ShieldCheck className="h-3.5 w-3.5 text-[#006B5C]" />
           Zero plaintext tenant secrets
         </span>
       </div>
@@ -68,7 +68,7 @@ export default async function SuperAdminDashboardPage() {
           { label: 'Support Sessions', value: 'Time-boxed RO', icon: Users },
         ].map((card) => (
           <div key={card.label} className="rounded-xl border border-border bg-card p-5">
-            <card.icon className="h-4 w-4 text-[#008673]" />
+            <card.icon className="h-4 w-4 text-[#006B5C]" />
             <p className="mt-3 text-xs font-medium text-muted-foreground">{card.label}</p>
             <p className="mt-1 text-lg font-bold text-foreground">{card.value}</p>
           </div>

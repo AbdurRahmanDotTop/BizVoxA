@@ -137,4 +137,26 @@ describe("middleware — every dashboard route requires a session", () => {
     expect(res.status).toBe(307);
     expect(new URL(res.headers.get("location")!).pathname).toBe("/login");
   });
+
+  it("redirects a signed-out visitor from /admin to /login", async () => {
+    mockUser = null;
+
+    const res = await middleware(new NextRequest("https://app.test/admin"));
+
+    expect(res.status).toBe(307);
+    expect(new URL(res.headers.get("location")!).pathname).toBe("/login");
+  });
+
+  it.each([
+    "/payments-qr",
+    "/payments/result/tok_abc123",
+    "/book/demo-clinic",
+    "/appointment-booking",
+  ])("keeps public route %s accessible without redirecting to /login", async (route) => {
+    mockUser = null;
+
+    const res = await middleware(new NextRequest(`https://app.test${route}`));
+
+    expect(res.headers.get("location")).toBeNull();
+  });
 });

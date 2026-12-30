@@ -73,6 +73,10 @@ export function computeBookingPayableMinor(params: {
       return Math.min(total, Math.max(0, Math.round(params.depositValue)));
     case 'deposit_percent':
       return Math.min(total, Math.round((total * Math.min(100, Math.max(0, params.depositValue))) / 100));
+    default: {
+      const exhaustive: never = params.paymentMode;
+      throw new Error(`Unsupported booking payment mode: ${String(exhaustive)}`);
+    }
   }
 }
 
