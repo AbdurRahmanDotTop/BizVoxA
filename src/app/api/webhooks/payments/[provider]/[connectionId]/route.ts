@@ -50,5 +50,5 @@ export async function POST(
     return NextResponse.json({ error: 'Invalid webhook signature' }, { status: 401 });
   }
 
-  return NextResponse.json({ ok: true, accepted: true }, { status: 200 });
+  return NextResponse.json({ ok: true, accepted: true, provider, connectionId }, { status: 200 });
 }

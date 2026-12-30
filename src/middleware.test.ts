@@ -159,4 +159,24 @@ describe("middleware — every dashboard route requires a session", () => {
 
     expect(res.headers.get("location")).toBeNull();
   });
+
+  it("allows Meta encrypted /api/whatsapp/flows/data-exchange without a user cookie", async () => {
+    mockUser = null;
+
+    const res = await middleware(
+      new NextRequest("https://app.test/api/whatsapp/flows/data-exchange", { method: "POST" }),
+    );
+
+    expect(res.status).not.toBe(401);
+  });
+
+  it("rejects unauthenticated calls to /api/whatsapp/flows/validate with 401", async () => {
+    mockUser = null;
+
+    const res = await middleware(
+      new NextRequest("https://app.test/api/whatsapp/flows/validate", { method: "POST" }),
+    );
+
+    expect(res.status).toBe(401);
+  });
 });

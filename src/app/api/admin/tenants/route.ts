@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { requirePlatformRole } from '@/lib/auth/platform';
 import { toErrorResponse } from '@/lib/auth/account';
 import { createClient } from '@/lib/supabase/server';
+import { createServiceClient } from '@/lib/supabase/service';
 
 const UpdateTenantStatusSchema = z.object({
   tenantId: z.string().uuid(),
@@ -33,15 +34,42 @@ export async function PATCH(request: NextRequest) {
     const operator = await requirePlatformRole('super_admin');
     const parsed = UpdateTenantStatusSchema.safeParse(await request.json().catch(() => null));
     if (!parsed.success) {
-      return NextResponse.json({ error: 'Invalid tenant status payload' }, { status: 400 });
+      return NextResponse.json(
+        { error: 'Invalid tenant status payload', issues: parsed.error.flatten().fieldErrors },
+        { status: 400 }
+      );
     }
-    return NextResponse.json({
-      ok: true,
-      pendingDbWrite: true,
-      message: 'Validated tenant lifecycle change; executes via service-role audit transaction when Supabase is connected.',
-      actor: operator.userId,
-      target: parsed.data,
+
+    const admin = createServiceClient();
+    const { data: updated, error: updateErr } = await admin
+      .from('tenants')
+      .update({
+        status: parsed.data.status,
+        suspended_reason: parsed.data.status === 'suspended' ? (parsed.data.reason ?? null) : null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', parsed.data.tenantId)
+      .select('id, name, slug, status, suspended_reason, updated_at')
+      .maybeSingle();
+
+    if (updateErr) {
+      return NextResponse.json({ error: 'Could not update tenant status' }, { status: 500 });
+    }
+    if (!updated) {
+      return NextResponse.json({ error: 'Tenant not found' }, { status: 404 });
+    }
+
+    await admin.from('audit_logs').insert({
+      tenant_id: updated.id,
+      actor_user_id: operator.userId,
+      actor_platform_role: 'super_admin',
+      action: 'tenant.status_updated',
+      target_type: 'tenant',
+      target_id: updated.id,
+      metadata: { status: parsed.data.status, reason: parsed.data.reason ?? null },
     });
+
+    return NextResponse.json({ ok: true, data: updated });
   } catch (err) {
     return toErrorResponse(err);
   }

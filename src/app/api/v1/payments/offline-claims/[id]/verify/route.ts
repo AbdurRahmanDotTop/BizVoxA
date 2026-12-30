@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { requirePermission } from '@/lib/tenancy/context';
 import { toErrorResponse } from '@/lib/auth/account';
 import { canVerifyOfflinePayment } from '@/lib/payments/adapter';
+import { createServiceClient } from '@/lib/supabase/service';
 import { emitLog } from '@/lib/observability/redact-logger';
 
 const VerifyOfflineSchema = z.object({
@@ -10,6 +11,7 @@ const VerifyOfflineSchema = z.object({
   receivedAmountMinor: z.number().int().positive(),
   referenceNote: z.string().trim().min(3).max(500),
   hasSecondApprover: z.boolean().default(false),
+  secondApproverUserId: z.string().uuid().optional(),
 });
 
 export async function POST(
@@ -20,12 +22,33 @@ export async function POST(
     const ctx = await requirePermission('payments:verify_offline');
     const { id } = await context.params;
     if (!z.string().uuid().safeParse(id).success) {
-      return NextResponse.json({ error: 'Invalid offline claim id' }, { status: 400 });
+      return NextResponse.json({ error: 'Invalid offline payment record id' }, { status: 400 });
     }
 
     const parsed = VerifyOfflineSchema.safeParse(await request.json().catch(() => null));
     if (!parsed.success) {
-      return NextResponse.json({ error: 'Invalid verification payload', issues: parsed.error.flatten().fieldErrors }, { status: 400 });
+      return NextResponse.json(
+        { error: 'Invalid verification payload', issues: parsed.error.flatten().fieldErrors },
+        { status: 400 }
+      );
+    }
+
+    const admin = createServiceClient();
+    const { data: record, error: loadErr } = await admin
+      .from('offline_payment_records')
+      .select('id, intent_id, tenant_id, claimed_amount_minor, status')
+      .eq('id', id)
+      .eq('tenant_id', ctx.tenantId)
+      .maybeSingle();
+
+    if (loadErr) {
+      return NextResponse.json({ error: 'Could not load offline payment record' }, { status: 500 });
+    }
+    if (!record) {
+      return NextResponse.json({ error: 'Offline payment record not found' }, { status: 404 });
+    }
+    if (record.status !== 'offline_awaiting_verification') {
+      return NextResponse.json({ error: 'Offline payment record has already been reviewed' }, { status: 409 });
     }
 
     const check = canVerifyOfflinePayment({
@@ -39,10 +62,61 @@ export async function POST(
       return NextResponse.json({ error: check.reason }, { status: 403 });
     }
 
+    if (parsed.data.decision === 'approve' && parsed.data.receivedAmountMinor !== record.claimed_amount_minor) {
+      return NextResponse.json(
+        { error: 'Received amount does not match claimed amount; reject or record partial payment separately.' },
+        { status: 409 }
+      );
+    }
+
+    const nextStatus = parsed.data.decision === 'approve' ? 'offline_verified' : 'rejected';
+    const nowIso = new Date().toISOString();
+
+    const { error: updateErr } = await admin
+      .from('offline_payment_records')
+      .update({
+        status: nextStatus,
+        reference_note: parsed.data.referenceNote,
+        verified_by: ctx.userId,
+        second_approver_by: parsed.data.secondApproverUserId ?? null,
+        verified_at: nowIso,
+      })
+      .eq('id', record.id)
+      .eq('tenant_id', ctx.tenantId);
+
+    if (updateErr) {
+      return NextResponse.json({ error: 'Could not update offline payment record' }, { status: 500 });
+    }
+
+    if (nextStatus === 'offline_verified') {
+      await admin
+        .from('payment_intents')
+        .update({
+          status: 'offline_verified',
+          amount_paid_minor: parsed.data.receivedAmountMinor,
+          updated_at: nowIso,
+        })
+        .eq('id', record.intent_id)
+        .eq('tenant_id', ctx.tenantId);
+    }
+
+    await admin.from('audit_logs').insert({
+      tenant_id: ctx.tenantId,
+      actor_user_id: ctx.userId,
+      action: parsed.data.decision === 'approve' ? 'payment.offline_verified' : 'payment.offline_rejected',
+      target_type: 'offline_payment_record',
+      target_id: record.id,
+      metadata: {
+        intent_id: record.intent_id,
+        decision: parsed.data.decision,
+        amount_minor: parsed.data.receivedAmountMinor,
+      },
+    });
+
     emitLog('info', 'offline_payment_reviewed', {
       tenant_id: ctx.tenantId,
       meta: {
-        claim_id: id,
+        claim_id: record.id,
         decision: parsed.data.decision,
         actor_user_id: ctx.userId,
         amount_minor: parsed.data.receivedAmountMinor,
@@ -51,9 +125,11 @@ export async function POST(
 
     return NextResponse.json({
       ok: true,
-      claimId: id,
-      status: parsed.data.decision === 'approve' ? 'offline_verified' : 'rejected',
+      claimId: record.id,
+      intentId: record.intent_id,
+      status: nextStatus,
       verifiedBy: ctx.userId,
+      verifiedAt: nowIso,
     });
   } catch (err) {
     return toErrorResponse(err);

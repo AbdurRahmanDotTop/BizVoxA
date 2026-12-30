@@ -3,9 +3,12 @@ import { z } from 'zod';
 import { requirePermission } from '@/lib/tenancy/context';
 import { toErrorResponse } from '@/lib/auth/account';
 import { createClient } from '@/lib/supabase/server';
+import { createServiceClient } from '@/lib/supabase/service';
 import { recomputeOrderFromCatalog } from '@/lib/commerce/orders-and-calling';
 
 const CreateOrderSchema = z.object({
+  contactId: z.string().uuid().optional(),
+  currency: z.string().regex(/^[A-Z]{3}$/).default('INR'),
   items: z
     .array(
       z.object({
@@ -39,20 +42,24 @@ export async function POST(request: NextRequest) {
     const ctx = await requirePermission('commerce:write');
     const parsed = CreateOrderSchema.safeParse(await request.json().catch(() => null));
     if (!parsed.success) {
-      return NextResponse.json({ error: 'Invalid order payload' }, { status: 400 });
+      return NextResponse.json(
+        { error: 'Invalid order payload', issues: parsed.error.flatten().fieldErrors },
+        { status: 400 }
+      );
     }
     const supabase = await createClient();
     const skus = parsed.data.items.map((i) => i.sku);
     const { data: variants, error } = await supabase
       .from('product_variants')
-      .select('sku, title, price_minor, track_inventory, stock_qty, is_active')
+      .select('id, sku, title, price_minor, currency, track_inventory, stock_qty, is_active')
       .eq('tenant_id', ctx.tenantId)
       .in('sku', skus);
     if (error) return NextResponse.json({ error: 'Catalog lookup failed' }, { status: 500 });
 
+    const variantList = variants ?? [];
     const recomputed = recomputeOrderFromCatalog(
       parsed.data.items,
-      (variants ?? []).map((v) => ({
+      variantList.map((v) => ({
         sku: v.sku,
         name: v.title,
         unitPriceMinor: v.price_minor,
@@ -75,7 +82,46 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    return NextResponse.json({ data: recomputed }, { status: 201 });
+    const admin = createServiceClient();
+    const { data: order, error: orderErr } = await admin
+      .from('orders')
+      .insert({
+        tenant_id: ctx.tenantId,
+        contact_id: parsed.data.contactId ?? null,
+        status: 'draft',
+        subtotal_minor: recomputed.subtotalMinor,
+        discount_minor: 0,
+        tax_minor: 0,
+        shipping_minor: 0,
+        total_minor: recomputed.subtotalMinor,
+        currency: parsed.data.currency,
+      })
+      .select('id, status, subtotal_minor, discount_minor, tax_minor, shipping_minor, total_minor, currency, created_at')
+      .single();
+
+    if (orderErr || !order) {
+      return NextResponse.json({ error: 'Could not create order' }, { status: 500 });
+    }
+
+    const variantIdBySku = new Map(variantList.map((v) => [v.sku, v.id]));
+    const { error: itemsErr } = await admin.from('order_items').insert(
+      recomputed.items.map((item) => ({
+        order_id: order.id,
+        variant_id: variantIdBySku.get(item.sku) ?? null,
+        sku_snapshot: item.sku,
+        name_snapshot: item.name,
+        unit_price_minor_snapshot: item.unitPriceMinor,
+        quantity: item.quantity,
+        line_total_minor: item.lineTotalMinor,
+      }))
+    );
+
+    if (itemsErr) {
+      await admin.from('orders').delete().eq('id', order.id).eq('tenant_id', ctx.tenantId);
+      return NextResponse.json({ error: 'Could not persist order items' }, { status: 500 });
+    }
+
+    return NextResponse.json({ data: { ...order, items: recomputed.items } }, { status: 201 });
   } catch (err) {
     return toErrorResponse(err);
   }
