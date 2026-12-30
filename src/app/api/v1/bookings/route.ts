@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { requirePermission } from '@/lib/tenancy/context';
 import { toErrorResponse } from '@/lib/auth/account';
 import { createClient } from '@/lib/supabase/server';
+import { createServiceClient } from '@/lib/supabase/service';
 import { normalizeToE164 } from '@/lib/crm/routing-and-export';
 import {
   computeBookingPayableMinor,
@@ -74,7 +75,8 @@ export async function POST(request: NextRequest) {
     });
     const { token, tokenHash } = generatePublicBookingToken();
 
-    const { data, error } = await supabase
+    const admin = createServiceClient();
+    const { data, error } = await admin
       .from('bookings')
       .insert({
         tenant_id: ctx.tenantId,

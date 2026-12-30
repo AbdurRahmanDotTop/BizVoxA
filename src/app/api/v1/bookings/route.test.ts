@@ -33,6 +33,14 @@ vi.mock('@/lib/supabase/server', () => ({
           }),
         };
       }
+      throw new Error(`Unexpected table via user client: ${table}`);
+    },
+  })),
+}));
+
+vi.mock('@/lib/supabase/service', () => ({
+  createServiceClient: vi.fn(() => ({
+    from: (table: string) => {
       if (table === 'bookings') {
         return {
           insert: (payload: Record<string, unknown>) => {
@@ -45,7 +53,7 @@ vi.mock('@/lib/supabase/server', () => ({
           },
         };
       }
-      throw new Error(`Unexpected table: ${table}`);
+      throw new Error(`Unexpected table via service client: ${table}`);
     },
   })),
 }));

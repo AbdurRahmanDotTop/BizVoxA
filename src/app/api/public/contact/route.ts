@@ -5,6 +5,7 @@ import { parsePhoneNumberFromString } from 'libphonenumber-js';
 import { checkRateLimit } from '@/lib/rate-limit';
 import { BrevoEmailAdapter, renderBizVoxaEmailHtml } from '@/lib/email/adapter';
 import { emitLog } from '@/lib/observability/redact-logger';
+import { createServiceClient } from '@/lib/supabase/service';
 
 const ContactSchema = z.object({
   name: z.string().trim().min(2).max(120),
@@ -60,6 +61,32 @@ export async function POST(request: NextRequest) {
   }
 
   const requestId = crypto.randomUUID();
+  const ipHash = crypto.createHash('sha256').update(ip).digest('hex');
+
+  if (process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY) {
+    try {
+      const admin = createServiceClient();
+      await admin.from('public_inquiries').insert({
+        kind: 'contact',
+        name: data.name,
+        email: data.email,
+        phone_e164: phoneE164,
+        company: data.company || null,
+        message: data.message,
+        timezone: 'Asia/Kolkata',
+        consent_version: 'dpdp-2026-12',
+        consented_at: new Date().toISOString(),
+        ip_hash: ipHash,
+        status: 'new',
+      });
+    } catch (err) {
+      emitLog('warn', 'public_contact_db_persist_failed', {
+        request_id: requestId,
+        error_code: err instanceof Error ? err.message : 'db_error',
+      });
+    }
+  }
+
   emitLog('info', 'public_contact_submitted', {
     request_id: requestId,
     meta: {

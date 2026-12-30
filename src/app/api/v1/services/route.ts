@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { requirePermission } from '@/lib/tenancy/context';
 import { toErrorResponse } from '@/lib/auth/account';
 import { createClient } from '@/lib/supabase/server';
+import { createServiceClient } from '@/lib/supabase/service';
 
 const CreateServiceSchema = z.object({
   name: z.string().trim().min(2).max(160),
@@ -43,8 +44,8 @@ export async function POST(request: NextRequest) {
     if (!parsed.success) {
       return NextResponse.json({ error: 'Invalid service payload', issues: parsed.error.flatten().fieldErrors }, { status: 400 });
     }
-    const supabase = await createClient();
-    const { data, error } = await supabase
+    const admin = createServiceClient();
+    const { data, error } = await admin
       .from('booking_services')
       .insert({
         tenant_id: ctx.tenantId,

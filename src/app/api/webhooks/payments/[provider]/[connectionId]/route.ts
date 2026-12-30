@@ -1,11 +1,17 @@
+import crypto from 'node:crypto';
 import { NextResponse, type NextRequest } from 'next/server';
+import { z } from 'zod';
 import { verifyCashfreeSignature, verifyHmacHexSignature } from '@/lib/payments/adapter';
 import { emitLog } from '@/lib/observability/redact-logger';
+import { createServiceClient } from '@/lib/supabase/service';
+import { decrypt } from '@/lib/whatsapp/encryption';
 
 /**
  * Tenant-scoped payment gateway webhook ingress (PRD-P8 §P8.3).
- * ALWAYS reads exact raw bytes BEFORE JSON parsing, fails closed on missing/bad
- * signature, and NEVER trusts redirects or client claims.
+ * ALWAYS reads exact raw bytes BEFORE JSON parsing, looks up the tenant's
+ * encrypted webhook secret when Supabase is configured (falling back to
+ * `PAYMENT_WEBHOOK_SECRET_${PROVIDER}` for sandbox tests), fails closed on
+ * missing/bad signature, and records redacted dedup events when DB is live.
  */
 export async function POST(
   request: NextRequest,
@@ -21,8 +27,37 @@ export async function POST(
     return NextResponse.json({ error: 'Empty webhook body' }, { status: 400 });
   }
 
-  const envKey = `PAYMENT_WEBHOOK_SECRET_${provider.toUpperCase()}`;
-  const webhookSecret = process.env[envKey];
+  let webhookSecret: string | undefined;
+  let tenantId: string | null = null;
+  const isUuid = z.string().uuid().safeParse(connectionId).success;
+
+  if (isUuid && process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY) {
+    try {
+      const admin = createServiceClient();
+      const { data: conn } = await admin
+        .from('payment_provider_connections')
+        .select('tenant_id, webhook_secret_enc, is_active')
+        .eq('id', connectionId)
+        .eq('provider', provider)
+        .maybeSingle();
+
+      if (conn?.is_active && conn.webhook_secret_enc) {
+        tenantId = conn.tenant_id;
+        webhookSecret = decrypt(conn.webhook_secret_enc);
+      }
+    } catch (err) {
+      emitLog('warn', 'payment_webhook_connection_lookup_failed', {
+        error_code: err instanceof Error ? err.message : 'lookup_error',
+        meta: { provider, connectionId },
+      });
+    }
+  }
+
+  if (!webhookSecret) {
+    const envKey = `PAYMENT_WEBHOOK_SECRET_${provider.toUpperCase()}`;
+    webhookSecret = process.env[envKey];
+  }
+
   if (!webhookSecret) {
     emitLog('warn', 'payment_webhook_secret_missing', {
       meta: { provider, connectionId },
@@ -48,6 +83,26 @@ export async function POST(
       meta: { provider, connectionId },
     });
     return NextResponse.json({ error: 'Invalid webhook signature' }, { status: 401 });
+  }
+
+  if (process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY) {
+    try {
+      const admin = createServiceClient();
+      const eventId =
+        request.headers.get('x-razorpay-event-id') ??
+        request.headers.get('x-webhook-id') ??
+        `${connectionId}:${crypto.createHash('sha256').update(rawBody).digest('hex')}`;
+      await admin.from('payment_webhook_events').insert({
+        provider,
+        event_id: eventId,
+        tenant_id: tenantId,
+        signature_valid: true,
+        processed: false,
+        redacted_payload: { received_bytes: rawBody.length },
+      });
+    } catch {
+      // Duplicate event_id (`23505`) or transient log failure must not break ACK of verified webhook
+    }
   }
 
   return NextResponse.json({ ok: true, accepted: true, provider, connectionId }, { status: 200 });

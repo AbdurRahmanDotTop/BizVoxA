@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { requirePermission } from '@/lib/tenancy/context';
 import { toErrorResponse } from '@/lib/auth/account';
 import { createClient } from '@/lib/supabase/server';
+import { createServiceClient } from '@/lib/supabase/service';
 
 const CreateProductSchema = z.object({
   name: z.string().trim().min(2).max(160),
@@ -33,8 +34,8 @@ export async function POST(request: NextRequest) {
     if (!parsed.success) {
       return NextResponse.json({ error: 'Invalid product payload' }, { status: 400 });
     }
-    const supabase = await createClient();
-    const { data, error } = await supabase
+    const admin = createServiceClient();
+    const { data, error } = await admin
       .from('products')
       .insert({
         tenant_id: ctx.tenantId,

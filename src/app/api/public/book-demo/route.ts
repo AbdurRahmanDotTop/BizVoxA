@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { parsePhoneNumberFromString } from 'libphonenumber-js';
 import { checkRateLimit } from '@/lib/rate-limit';
 import { emitLog } from '@/lib/observability/redact-logger';
+import { createServiceClient } from '@/lib/supabase/service';
 
 const BookDemoSchema = z.object({
   name: z.string().trim().min(2).max(120),
@@ -58,6 +59,33 @@ export async function POST(request: NextRequest) {
   }
 
   const requestId = crypto.randomUUID();
+  const ipHash = crypto.createHash('sha256').update(ip).digest('hex');
+
+  if (process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY) {
+    try {
+      const admin = createServiceClient();
+      await admin.from('public_inquiries').insert({
+        kind: 'book_demo',
+        name: parsed.data.name,
+        email: parsed.data.email,
+        phone_e164: parsedPhone.number,
+        company: parsed.data.company,
+        message: parsed.data.focus || null,
+        preferred_slot_note: `${parsed.data.preferredDate} ${parsed.data.preferredSlot} (${parsed.data.teamSize ?? 'unspecified'})`,
+        timezone: parsed.data.timezone,
+        consent_version: 'dpdp-2026-12',
+        consented_at: new Date().toISOString(),
+        ip_hash: ipHash,
+        status: 'new',
+      });
+    } catch (err) {
+      emitLog('warn', 'public_demo_db_persist_failed', {
+        request_id: requestId,
+        error_code: err instanceof Error ? err.message : 'db_error',
+      });
+    }
+  }
+
   emitLog('info', 'public_demo_requested', {
     request_id: requestId,
     meta: {
