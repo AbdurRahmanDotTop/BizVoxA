@@ -4,6 +4,10 @@ import { useState } from "react";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { createClient } from "@/lib/supabase/client";
+import {
+  SUPABASE_UNCONFIGURED_MESSAGE,
+  isSupabaseConfigured,
+} from "@/lib/supabase/config";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -22,24 +26,39 @@ export default function ForgotPasswordPage() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [success, setSuccess] = useState(false);
-  const supabase = createClient();
+  const supabaseConfigured = isSupabaseConfigured();
 
   const handleReset = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+
+    if (!supabaseConfigured) {
+      setError(SUPABASE_UNCONFIGURED_MESSAGE);
+      return;
+    }
+
     setLoading(true);
+    const supabase = createClient();
 
     // The emailed link returns to /auth/callback, which exchanges it
     // for a recovery session and forwards to /reset-password (issue
     // #592). Supabase must allow this origin under Authentication →
     // URL Configuration → Redirect URLs, or it silently falls back to
     // its Site URL; see docs/auth-emails.md.
-    const { error } = await supabase.auth.resetPasswordForEmail(email, {
-      redirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent("/reset-password")}`,
-    });
+    try {
+      const { error } = await supabase.auth.resetPasswordForEmail(email, {
+        redirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent("/reset-password")}`,
+      });
 
-    if (error) {
-      setError(error.message);
+      if (error) {
+        setError(error.message);
+        setLoading(false);
+        return;
+      }
+    } catch {
+      setError(
+        "Unable to reach the authentication server. Verify NEXT_PUBLIC_SUPABASE_URL and your internet connection."
+      );
       setLoading(false);
       return;
     }

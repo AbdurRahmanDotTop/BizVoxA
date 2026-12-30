@@ -5,6 +5,10 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { createClient } from "@/lib/supabase/client";
+import {
+  SUPABASE_UNCONFIGURED_MESSAGE,
+  isSupabaseConfigured,
+} from "@/lib/supabase/config";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -44,11 +48,16 @@ function SignupPageInner() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [success, setSuccess] = useState(false);
-  const supabase = createClient();
+  const supabaseConfigured = isSupabaseConfigured();
 
   const handleSignup = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+
+    if (!supabaseConfigured) {
+      setError(SUPABASE_UNCONFIGURED_MESSAGE);
+      return;
+    }
 
     if (password !== confirmPassword) {
       setError(t("passwordsMismatch"));
@@ -77,16 +86,28 @@ function SignupPageInner() {
       : "/dashboard";
     const emailRedirectTo = `${window.location.origin}/auth/callback?next=${encodeURIComponent(next)}`;
 
-    const { error } = await supabase.auth.signUp({
-      email,
-      password,
-      options: {
-        data: {
-          full_name: fullName,
+    const supabase = createClient();
+    let signUpError: { message: string } | null = null;
+    try {
+      const { error } = await supabase.auth.signUp({
+        email,
+        password,
+        options: {
+          data: {
+            full_name: fullName,
+          },
+          emailRedirectTo,
         },
-        emailRedirectTo,
-      },
-    });
+      });
+      signUpError = error;
+    } catch {
+      setError(
+        "Unable to reach the authentication server. Verify NEXT_PUBLIC_SUPABASE_URL and your internet connection."
+      );
+      setLoading(false);
+      return;
+    }
+    const error = signUpError;
 
     if (error) {
       setError(error.message);

@@ -89,3 +89,16 @@ test('GTM-583K2T7V, Tawk.to right-side bootstrap, and left-side Back to Top butt
   expect(box).not.toBeNull();
   expect(box!.x).toBeLessThan(60); // strictly on the LEFT side
 });
+
+test('login page shows clear setup message instead of ERR_NAME_NOT_RESOLVED when Supabase is unconfigured', async ({ page }) => {
+  const networkFailures: string[] = [];
+  page.on('requestfailed', (req) => networkFailures.push(req.url()));
+
+  await page.goto('/login', { waitUntil: 'domcontentloaded' });
+  await expect(page.getByText(/Supabase is not connected in this local preview build/i)).toBeVisible();
+  await page.getByLabel(/Email/i).fill('superadmin@bizvoxa.top');
+  await page.getByLabel(/Password/i).fill('test-password-123');
+  await page.getByRole('button', { name: /Sign in/i }).click();
+  await expect(page.locator('form [role="alert"]')).toContainText(/project\/\.env\.local/i);
+  expect(networkFailures.filter((u) => u.includes('placeholder.supabase.co'))).toEqual([]);
+});
