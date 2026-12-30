@@ -4,12 +4,37 @@
 
 @custom-variant dark (&:is([data-mode="dark"] *));
 
+/* Authoritative BizVoxa Brand Tokens (brand-colors/brand-tokens.css) */
+:root {
+  --bizvoxa-ink: #101828;
+  --bizvoxa-teal: #009f88;
+  --bizvoxa-teal-bright: #00bfa6;
+  --bizvoxa-teal-aa: #008673;
+  --bizvoxa-blue: #4f7dff;
+  --bizvoxa-gradient: linear-gradient(135deg, #00bfa6 0%, #4f7dff 100%);
+  --bizvoxa-bg: #f7f9fc;
+  --bizvoxa-surface: #ffffff;
+  --bizvoxa-text: #182230;
+  --bizvoxa-muted: #667085;
+  --bizvoxa-border: #e4e9f0;
+  --bizvoxa-dark-bg: #0b1220;
+  --bizvoxa-dark-surface: #121d2d;
+  --bizvoxa-dark-text: #f5f8fc;
+  --bizvoxa-dark-muted: #a7b2c2;
+  --bizvoxa-dark-border: #263449;
+}
+
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-sans);
-  --font-mono: var(--font-geist-mono);
-  --font-heading: var(--font-sans);
+  --font-sans: var(--font-manrope), "Manrope", system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), "Geist Mono", ui-monospace, monospace;
+  --font-heading: var(--font-manrope), "Manrope", system-ui, sans-serif;
+  --color-bizvoxa-ink: #101828;
+  --color-bizvoxa-teal: #009f88;
+  --color-bizvoxa-teal-bright: #00bfa6;
+  --color-bizvoxa-teal-aa: #008673;
+  --color-bizvoxa-blue: #4f7dff;
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -39,11 +64,6 @@
   --color-popover: var(--popover);
   --color-card-foreground: var(--card-foreground);
   --color-card: var(--card);
-  /* Secondary card surface (tile / hover backgrounds) and the accent
-   * extras the Settings redesign leans on. The raw --primary-* vars
-   * already exist per-accent below; these mappings expose them (and
-   * --card-2) as Tailwind utilities: bg-card-2, bg-primary-soft,
-   * bg-primary-soft-2, hover:bg-primary-hover. */
   --color-card-2: var(--card-2);
   --color-primary-hover: var(--primary-hover);
   --color-primary-soft: var(--primary-soft);
@@ -61,105 +81,98 @@
   --radius-4xl: calc(var(--radius) * 2.6);
 }
 
-/* ============================================================
- * THEMING — two orthogonal dimensions
- *
- *   1. MODE   (light / dark)  → neutral surfaces. Selected with
- *      `document.documentElement.dataset.mode`. Defaults to dark.
- *   2. ACCENT (violet / …)    → the primary color only. Selected
- *      with `document.documentElement.dataset.theme`.
- *
- * The two compose: any accent works in either mode. Neutral
- * tokens (background / card / border / muted / sidebar surfaces /
- * neutral charts / radius) live in the MODE blocks below; accent
- * tokens (--primary*, --ring, --chart-1, --sidebar-primary*,
- * --sidebar-ring) live in the ACCENT blocks. They set disjoint
- * variables, so cascade order between them doesn't matter.
- *
- * `:root` carries the dark-mode + violet defaults so a visitor
- * renders correctly before JS runs; the boot script in
- * layout.tsx replays the saved mode + accent before first paint.
- *
- * The three `--primary-*` extras (hover / soft / soft-2) feed
- * hovered primary buttons and tinted-primary surfaces (sidebar
- * active pill, validation badges).
- *
- * Token shapes come straight from the design handoff at
- * project/Color Themes.html — change one, change the other.
- * ============================================================ */
-
-/* ---- MODE: neutral surfaces ---- */
-
+/* ---- MODE: neutral surfaces (BizVoxa defaults to Light Mode) ---- */
 :root,
-html[data-mode="dark"] {
-  --background: oklch(0.13 0.01 260);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.18 0.01 260);
-  --card-2: oklch(0.205 0.01 260);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.18 0.01 260);
-  --popover-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.22 0.01 260);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.22 0.01 260);
-  --muted-foreground: oklch(0.65 0.01 260);
-  --accent: oklch(0.22 0.01 260);
-  --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.28 0.01 260);
-  --input: oklch(0.28 0.01 260);
-  --chart-2: oklch(0.556 0 0);
-  --chart-3: oklch(0.439 0 0);
-  --chart-4: oklch(0.371 0 0);
-  --chart-5: oklch(0.269 0 0);
+html[data-mode="light"] {
+  --background: #f7f9fc;
+  --foreground: #182230;
+  --card: #ffffff;
+  --card-2: #f1f5f9;
+  --card-foreground: #182230;
+  --popover: #ffffff;
+  --popover-foreground: #182230;
+  --secondary: #f1f5f9;
+  --secondary-foreground: #101828;
+  --muted: #f1f5f9;
+  --muted-foreground: #475467;
+  --accent: #e6f4ee;
+  --accent-foreground: #00382e;
+  --destructive: #ba1a1a;
+  --border: #e4e9f0;
+  --input: #d0d7e2;
+  --chart-2: #4f7dff;
+  --chart-3: #009f88;
+  --chart-4: #00bfa6;
+  --chart-5: #667085;
   --radius: 0.625rem;
-  --sidebar: oklch(0.16 0.01 260);
-  --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.22 0.01 260);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(0.28 0.01 260);
-  --status-good: #0ca30c;
+  --sidebar: #ffffff;
+  --sidebar-foreground: #101828;
+  --sidebar-accent: #e6f4ee;
+  --sidebar-accent-foreground: #00382e;
+  --sidebar-border: #e4e9f0;
+  --status-good: #008673;
+  --status-warning: #9a4430;
+  --status-serious: #c2532a;
+  --status-critical: #ba1a1a;
+}
+
+html[data-mode="dark"] {
+  --background: #0b1220;
+  --foreground: #f5f8fc;
+  --card: #121d2d;
+  --card-2: #18263a;
+  --card-foreground: #f5f8fc;
+  --popover: #121d2d;
+  --popover-foreground: #f5f8fc;
+  --secondary: #1b2a40;
+  --secondary-foreground: #f5f8fc;
+  --muted: #1b2a40;
+  --muted-foreground: #a7b2c2;
+  --accent: #182e34;
+  --accent-foreground: #e6f4ee;
+  --destructive: #e05252;
+  --border: #263449;
+  --input: #263449;
+  --chart-2: #4f7dff;
+  --chart-3: #00bfa6;
+  --chart-4: #7aa2ff;
+  --chart-5: #a7b2c2;
+  --radius: 0.625rem;
+  --sidebar: #0e1626;
+  --sidebar-foreground: #f5f8fc;
+  --sidebar-accent: #18263a;
+  --sidebar-accent-foreground: #f5f8fc;
+  --sidebar-border: #263449;
+  --status-good: #00bfa6;
   --status-warning: #fab219;
   --status-serious: #ec835a;
   --status-critical: #e05252;
 }
 
-html[data-mode="light"] {
-  --background: oklch(0.99 0.002 260);
-  --foreground: oklch(0.21 0.01 260);
-  --card: oklch(1 0 0);
-  --card-2: oklch(0.985 0.002 260);
-  --card-foreground: oklch(0.21 0.01 260);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.21 0.01 260);
-  --secondary: oklch(0.967 0.003 260);
-  --secondary-foreground: oklch(0.25 0.01 260);
-  --muted: oklch(0.967 0.003 260);
-  --muted-foreground: oklch(0.52 0.015 260);
-  --accent: oklch(0.96 0.004 260);
-  --accent-foreground: oklch(0.25 0.01 260);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0.004 260);
-  --input: oklch(0.922 0.004 260);
-  --chart-2: oklch(0.6 0.1 260);
-  --chart-3: oklch(0.7 0.06 260);
-  --chart-4: oklch(0.8 0.04 260);
-  --chart-5: oklch(0.87 0.03 260);
-  --radius: 0.625rem;
-  --sidebar: oklch(0.985 0.002 260);
-  --sidebar-foreground: oklch(0.21 0.01 260);
-  --sidebar-accent: oklch(0.96 0.004 260);
-  --sidebar-accent-foreground: oklch(0.25 0.01 260);
-  --sidebar-border: oklch(0.922 0.004 260);
-  --status-good: #0b7f0b;
-  --status-warning: #946100;
-  --status-serious: #c2532a;
-  --status-critical: #c43232;
+/* ---- ACCENT: primary color (BizVoxa Teal AA by default) ---- */
+:root,
+html[data-theme="bizvoxa"] {
+  --primary: #008673;
+  --primary-foreground: #ffffff;
+  --primary-hover: #006f60;
+  --primary-soft: rgba(0, 159, 136, 0.12);
+  --primary-soft-2: rgba(0, 159, 136, 0.22);
+  --ring: #008673;
+  --chart-1: #009f88;
+  --sidebar-primary: #008673;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-ring: #008673;
 }
 
-/* ---- ACCENT: primary color ---- */
+html[data-mode="dark"][data-theme="bizvoxa"] {
+  --primary: #00bfa6;
+  --primary-foreground: #00201a;
+  --primary-hover: #14d4ba;
+  --ring: #00bfa6;
+  --sidebar-primary: #00bfa6;
+  --sidebar-primary-foreground: #00201a;
+}
 
-:root,
 html[data-theme="violet"] {
   --primary: oklch(0.526 0.247 293);
   --primary-foreground: oklch(0.985 0 0);
@@ -229,6 +242,17 @@ html[data-theme="rose"] {
   --sidebar-ring: oklch(0.645 0.22 16);
 }
 
+.bizvoxa-gradient {
+  background: var(--bizvoxa-gradient);
+}
+
+.bizvoxa-gradient-text {
+  background: var(--bizvoxa-gradient);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
 @layer base {
   * {
     @apply border-border outline-ring/50;
@@ -241,5 +265,13 @@ html[data-theme="rose"] {
   }
   html {
     @apply font-sans;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

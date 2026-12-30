@@ -1,0 +1,46 @@
+import type { Metadata } from 'next';
+import { getPublicPricingPayload } from '@/lib/cms/catalog';
+import { PricingSection } from '@/components/bizvoxa/pricing-section';
+import { FaqAccordion } from '@/components/bizvoxa/faq-accordion';
+import { Breadcrumbs } from '@/components/bizvoxa/templates';
+
+export const metadata: Metadata = {
+  title: 'Pricing',
+  description:
+    'Starter, Growth, Business, Agency and Enterprise workspace plans with transparent third-party pass-through disclosures.',
+  alternates: { canonical: '/pricing' },
+};
+
+export default function PricingPage() {
+  const cms = getPublicPricingPayload();
+  const pricingFaqs = cms.faqs.filter((f) =>
+    ['meta-charges', 'byok-ai', 'payment-settlement', 'pricing-pending', 'free-tier-honesty'].includes(f.id)
+  );
+
+  return (
+    <div className="mx-auto max-w-7xl px-4 py-12 sm:px-6 lg:px-8">
+      <Breadcrumbs items={[{ label: 'Pricing' }]} />
+      <div className="mb-10 max-w-3xl">
+        <h1 className="text-3xl font-extrabold tracking-tight text-[#101828] sm:text-5xl">
+          Transparent workspace plans with separate pass-through fees
+        </h1>
+        <p className="mt-4 text-base leading-7 text-[#475467]">
+          Compare all five tiers below. Final rupee subscription amounts remain admin-managed CMS placeholders until approved by the owner.
+        </p>
+      </div>
+      <PricingSection
+        plans={cms.plans}
+        addons={cms.addons}
+        passThroughDisclosures={cms.passThroughDisclosures}
+        comparisonRows={cms.comparisonRows}
+        showFullComparison
+      />
+      <section className="mx-auto mt-16 max-w-4xl">
+        <h2 className="text-2xl font-bold text-[#101828]">Pricing FAQ</h2>
+        <div className="mt-5">
+          <FaqAccordion items={pricingFaqs} />
+        </div>
+      </section>
+    </div>
+  );
+}
