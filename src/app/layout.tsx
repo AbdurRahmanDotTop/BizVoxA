@@ -6,6 +6,9 @@ import Script from 'next/script';
 import './globals.css';
 import { ThemeProvider } from '@/hooks/use-theme';
 import { ThemedToaster } from '@/components/themed-toaster';
+import { TrackingManager } from '@/components/bizvoxa/tracking-manager';
+import { BackToTop } from '@/components/bizvoxa/back-to-top';
+import { getActiveTrackingTags } from '@/lib/tracking/tags';
 import {
   DEFAULT_MODE,
   DEFAULT_THEME,
@@ -87,6 +90,7 @@ export default async function RootLayout({
 }>) {
   const locale = await getLocale();
   const messages = await getMessages();
+  const { tags: initialTrackingTags } = await getActiveTrackingTags();
 
   return (
     <html
@@ -106,7 +110,9 @@ export default async function RootLayout({
       <body className="min-h-full bg-background font-sans text-foreground">
         <NextIntlClientProvider messages={messages} locale={locale}>
           <ThemeProvider>
+            <TrackingManager initialTags={initialTrackingTags} />
             {children}
+            <BackToTop />
             <ThemedToaster />
           </ThemeProvider>
         </NextIntlClientProvider>

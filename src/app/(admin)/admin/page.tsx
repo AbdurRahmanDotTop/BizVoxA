@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { ShieldCheck, Layers, Flag, ScrollText, Users } from 'lucide-react';
 import { getPublicPricingPayload } from '@/lib/cms/catalog';
 import { requirePlatformRole } from '@/lib/auth/platform';
+import { TrackingTagsAdmin } from '@/components/bizvoxa/tracking-tags-admin';
 
 export const dynamic = 'force-dynamic';
 
@@ -109,6 +110,8 @@ export default async function SuperAdminDashboardPage() {
           </table>
         </div>
       </section>
+
+      <TrackingTagsAdmin />
     </main>
   );
 }

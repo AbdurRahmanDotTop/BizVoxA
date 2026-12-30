@@ -39,23 +39,20 @@ const SECURITY_HEADERS = [
     key: "Content-Security-Policy-Report-Only",
     value: [
       "default-src 'self'",
-      // Next.js needs 'unsafe-inline' for its inline hydration script
-      // and 'unsafe-eval' in dev + some production optimisations.
-      // Nonce-based CSP is a later project.
-      "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
-      // Tailwind + inline style attributes on lots of components.
-      "style-src 'self' 'unsafe-inline'",
-      // Supabase public-bucket avatars, contact avatars (arbitrary
-      // https URLs paste-able from the UI), OG images, data URLs for
-      // tiny inline assets.
+      // Next.js hydration + Super Admin managed GTM / GA4 / Tawk.to / Meta Pixel.
+      "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.googletagmanager.com https://www.google-analytics.com https://embed.tawk.to https://*.tawk.to https://connect.facebook.net",
+      // Tailwind + inline style attributes + Tawk.to theme stylesheets.
+      "style-src 'self' 'unsafe-inline' https://*.tawk.to",
+      // Supabase public-bucket avatars, contact avatars, OG images, GTM/GA4/Tawk assets.
       "img-src 'self' data: blob: https:",
       // Outbound media previews (blob: from MediaRecorder + file picker)
       // and Supabase public-bucket audio/video the inbox renders.
-      "media-src 'self' blob: https://*.supabase.co",
-      "font-src 'self' data:",
-      // Supabase REST + realtime (WSS). All Meta API calls happen
-      // server-side, so graph.facebook.com does not belong here.
-      "connect-src 'self' https://*.supabase.co wss://*.supabase.co",
+      "media-src 'self' blob: https://*.supabase.co https://*.tawk.to",
+      "font-src 'self' data: https://*.tawk.to",
+      // Supabase REST + realtime (WSS) + GTM/GA4 + Tawk.to realtime WebSockets.
+      "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://www.googletagmanager.com https://www.google-analytics.com https://*.google-analytics.com https://*.tawk.to wss://*.tawk.to https://va.tawk.to",
+      // GTM noscript & Tawk.to chat widget iframes.
+      "frame-src 'self' https://www.googletagmanager.com https://*.tawk.to",
       "frame-ancestors 'none'",
       "base-uri 'self'",
       "form-action 'self'",

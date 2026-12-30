@@ -275,3 +275,13 @@ html[data-theme="rose"] {
     scroll-behavior: auto !important;
   }
 }
+
+/* BizVoxa outer framing for Tawk.to launcher/window (internal iframe colors
+   are finalized inside Tawk.to Dashboard -> Chat Widget -> Appearance). */
+iframe[title*="chat" i],
+.widget-visible iframe {
+  border-radius: 18px;
+  box-shadow:
+    0 20px 50px -18px rgba(16, 24, 40, 0.35),
+    0 0 0 1px rgba(0, 191, 166, 0.25);
+}

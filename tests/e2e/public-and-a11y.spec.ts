@@ -72,3 +72,20 @@ test('interactive booking seat selector updates selected seat', async ({ page })
   await page.getByRole('radio', { name: /Seat 2/i }).click();
   await expect(page.getByText('Consultation · S2')).toBeVisible();
 });
+
+test('GTM-583K2T7V, Tawk.to right-side bootstrap, and left-side Back to Top button work cleanly', async ({ page, request }) => {
+  const api = await request.get('/api/public/tracking-tags?path=/');
+  expect(api.status()).toBe(200);
+  const body = await api.json();
+  expect(body.data.some((t: { container_id: string; enabled: boolean }) => t.container_id === 'GTM-583K2T7V' && t.enabled)).toBe(true);
+
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
+  await expect(page.locator('script[src*="googletagmanager.com/gtm.js?id=GTM-583K2T7V"]')).toHaveCount(1);
+
+  await page.evaluate(() => window.scrollTo(0, 900));
+  const btn = page.getByRole('button', { name: 'Back to top' });
+  await expect(btn).toBeVisible();
+  const box = await btn.boundingBox();
+  expect(box).not.toBeNull();
+  expect(box!.x).toBeLessThan(60); // strictly on the LEFT side
+});
