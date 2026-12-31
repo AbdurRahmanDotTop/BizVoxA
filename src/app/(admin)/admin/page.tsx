@@ -1,3 +1,4 @@
+import { Suspense } from 'react';
 import Link from 'next/link';
 import { requirePlatformRole } from '@/lib/auth/platform';
 import { SuperAdminControlCenter } from '@/components/bizvoxa/super-admin/control-center';
@@ -42,5 +43,9 @@ export default async function SuperAdminDashboardPage() {
     );
   }
 
-  return <SuperAdminControlCenter operatorEmail={operatorEmail} />;
+  return (
+    <Suspense fallback={<div className="p-8 text-sm text-muted-foreground">Loading Super Admin Console...</div>}>
+      <SuperAdminControlCenter operatorEmail={operatorEmail} />
+    </Suspense>
+  );
 }

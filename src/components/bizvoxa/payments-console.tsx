@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import {
   CheckCircle2,
   Copy,
@@ -18,7 +19,9 @@ import {
 import { StatusBadge } from '@/components/bizvoxa/status-badge';
 import { useGlobalConfig } from '@/components/bizvoxa/global-config-provider';
 import { CurrencySelector } from '@/components/bizvoxa/currency-selector';
+import { PaymentMethodDetails } from '@/components/bizvoxa/payment-method-details';
 import { toMinorUnits } from '@/lib/currency/global';
+import { computePayableBreakdown, formatGatewayOptionLabel } from '@/lib/payments/payable-summary';
 import { ALL_PAYMENT_PROVIDERS, GATEWAY_REGISTRY } from '@/lib/payments/registry';
 import type { PaymentProvider } from '@/lib/payments/adapter';
 
@@ -100,9 +103,22 @@ interface PlatformBillingSummary {
 
 type PayTab = 'overview' | 'gateways' | 'customer-plans' | 'offline-refunds' | 'invoices';
 
+const VALID_PAY_TABS = new Set<string>(['overview', 'gateways', 'customer-plans', 'offline-refunds', 'invoices']);
+
 export function PaymentsConsole() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
   const { currencies, defaultCurrency, selectedCurrency, formatMinor } = useGlobalConfig();
-  const [tab, setTab] = useState<PayTab>('overview');
+  const rawTab = searchParams.get('tab') ?? 'overview';
+  const tab: PayTab = VALID_PAY_TABS.has(rawTab) ? (rawTab as PayTab) : 'overview';
+  const setTab = useCallback(
+    (next: PayTab) => {
+      const params = new URLSearchParams(searchParams.toString());
+      params.set('tab', next);
+      router.replace(`/payments?${params.toString()}`, { scroll: false });
+    },
+    [router, searchParams]
+  );
   const [gateways, setGateways] = useState<TenantGatewayRow[]>([]);
   const [customerPlans, setCustomerPlans] = useState<CustomerPlanRow[]>([]);
   const [intents, setIntents] = useState<PaymentIntentRow[]>([]);
@@ -131,6 +147,12 @@ export function PaymentsConsole() {
   const [gwInstructions, setGwInstructions] = useState('');
   const [gwQrPath, setGwQrPath] = useState('');
   const [uploadingTenantQr, setUploadingTenantQr] = useState(false);
+  const [gwBankHolder, setGwBankHolder] = useState('');
+  const [gwBankName, setGwBankName] = useState('');
+  const [gwBankAccount, setGwBankAccount] = useState('');
+  const [gwBankIfsc, setGwBankIfsc] = useState('');
+  const [gwBankBranch, setGwBankBranch] = useState('');
+  const [gwBankUpi, setGwBankUpi] = useState('');
 
   // Customer plan form
   const [cpCode, setCpCode] = useState('');
@@ -258,6 +280,14 @@ export function PaymentsConsole() {
       publicConfig.payeeName = gwKeySecret.trim();
       if (gwQrPath) publicConfig.qrStoragePath = gwQrPath;
       if (gwInstructions) publicConfig.instructions = gwInstructions;
+    } else if (gwProvider === 'bank_transfer') {
+      publicConfig.accountHolder = gwBankHolder.trim();
+      publicConfig.bankName = gwBankName.trim();
+      publicConfig.accountNumber = gwBankAccount.trim();
+      publicConfig.ifscCode = gwBankIfsc.trim().toUpperCase();
+      publicConfig.branchName = gwBankBranch.trim();
+      if (gwBankUpi.trim()) publicConfig.upiId = gwBankUpi.trim();
+      if (gwInstructions) publicConfig.instructions = gwInstructions;
     } else if (gwSpec.isOffline && gwInstructions) {
       publicConfig.instructions = gwInstructions;
     }
@@ -268,8 +298,8 @@ export function PaymentsConsole() {
         provider: gwProvider,
         environment: gwSpec.supportsSandbox ? gwEnv : 'live',
         displayLabel: gwLabel,
-        keyId: gwKeyId,
-        keySecret: gwKeySecret,
+        keyId: gwProvider === 'bank_transfer' ? gwBankAccount.trim() : gwKeyId,
+        keySecret: gwProvider === 'bank_transfer' ? gwBankIfsc.trim() : gwKeySecret,
         webhookSecret: gwWebhookSecret,
         publicConfig,
       }),
@@ -277,6 +307,7 @@ export function PaymentsConsole() {
     const body = (await res.json().catch(() => ({}))) as { error?: string };
     if (!res.ok) { setFeedback(body.error ?? 'Could not save gateway.'); return; }
     setGwLabel(''); setGwKeyId(''); setGwKeySecret(''); setGwWebhookSecret(''); setGwInstructions(''); setGwQrPath('');
+    setGwBankHolder(''); setGwBankName(''); setGwBankAccount(''); setGwBankIfsc(''); setGwBankBranch(''); setGwBankUpi('');
     setFeedback(`Workspace gateway "${gwSpec.name}" encrypted & saved (tenant-isolated).`);
     await loadAll();
   }
@@ -388,7 +419,7 @@ export function PaymentsConsole() {
             <StatusBadge status="beta" />
           </div>
           <p className="mt-1 text-sm text-muted-foreground">
-            Your independent <strong>System B</strong> customer payment center — all 7 gateways settle directly to your own accounts.
+            Your independent <strong>System B</strong> customer payment center — all 9 gateways settle directly to your own accounts.
           </p>
         </div>
         <button
@@ -448,7 +479,7 @@ export function PaymentsConsole() {
 
       {tab === 'overview' && (
         <section className="rounded-xl border border-border bg-card p-5">
-          <h2 className="text-base font-semibold text-foreground">Create Payment Intent / Link (All 7 Providers)</h2>
+          <h2 className="text-base font-semibold text-foreground">Create Payment Intent / Link (All 9 Providers)</h2>
           <form onSubmit={(e) => void handleCreateLink(e)} className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             <label className="text-xs font-medium text-foreground">
               Customer name
@@ -476,7 +507,11 @@ export function PaymentsConsole() {
               Connected Account (optional)
               <select value={selectedConnId} onChange={(e) => setSelectedConnId(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 text-sm">
                 <option value="">Default / sandbox</option>
-                {matchingConns.map((c) => <option key={c.id} value={c.id}>{c.display_label} ({c.environment})</option>)}
+                {matchingConns.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {formatGatewayOptionLabel(c.display_label, c.environment)}
+                  </option>
+                ))}
               </select>
             </label>
             {GATEWAY_REGISTRY[provider].isOffline ? (
@@ -489,12 +524,32 @@ export function PaymentsConsole() {
                 <button type="submit" className="w-full rounded-md bg-[#006B5C] px-4 py-2 text-sm font-semibold text-white hover:opacity-95">Create intent</button>
               </div>
             )}
-            {GATEWAY_REGISTRY[provider].isOffline && (
-              <div className="sm:col-span-2 lg:col-span-3 flex items-center justify-between gap-2">
-                <p className="text-xs text-muted-foreground">Offline methods always enter <code>offline_awaiting_verification</code> until verified by staff.</p>
-                <button type="submit" className="rounded-md bg-[#006B5C] px-4 py-2 text-sm font-semibold text-white">Queue Offline Payment</button>
-              </div>
-            )}
+            {GATEWAY_REGISTRY[provider].isOffline && (() => {
+              const activeConn =
+                matchingConns.find((c) => c.id === selectedConnId) ?? matchingConns[0];
+              const linkPayable = computePayableBreakdown({
+                baseMinor: Math.max(0, toMinorUnits(amountInr || '0', currency, currencies)),
+                currency,
+              });
+              return (
+                <>
+                  <div className="sm:col-span-2 lg:col-span-3">
+                    <PaymentMethodDetails
+                      provider={provider}
+                      publicConfig={activeConn?.public_config ?? {}}
+                      totalMinor={linkPayable.totalMinor > 0 ? linkPayable.totalMinor : null}
+                      currency={currency}
+                      formattedAmount={formatMinor(linkPayable.totalMinor, currency)}
+                      referenceNote={customerName || 'Payment'}
+                    />
+                  </div>
+                  <div className="sm:col-span-2 lg:col-span-3 flex items-center justify-between gap-2">
+                    <p className="text-xs text-muted-foreground">Offline methods always enter <code>offline_awaiting_verification</code> until verified by staff.</p>
+                    <button type="submit" className="rounded-md bg-[#006B5C] px-4 py-2 text-sm font-semibold text-white">Queue Offline Payment</button>
+                  </div>
+                </>
+              );
+            })()}
           </form>
 
           <ul className="mt-5 divide-y divide-border text-sm">
@@ -520,7 +575,7 @@ export function PaymentsConsole() {
           <form onSubmit={(e) => void handleSaveGateway(e)} className="grid gap-3 rounded-xl border border-border bg-card p-5 md:grid-cols-2 lg:grid-cols-3">
             <h2 className="md:col-span-2 lg:col-span-3 flex items-center gap-1.5 text-sm font-bold">
               <Plus className="h-4 w-4 text-[#006B5C]" aria-hidden="true" />
-              Connect Your Own Merchant Gateway (All 7 Supported Options)
+              Connect Your Own Merchant Gateway (All 9 Supported Options)
             </h2>
             <label className="text-xs font-medium">
               Gateway Provider
@@ -546,15 +601,40 @@ export function PaymentsConsole() {
             <p className="md:col-span-2 lg:col-span-3 rounded-lg bg-muted/50 px-3 py-2 text-[11px] text-muted-foreground">
               <strong>Eligibility:</strong> {gwSpec.eligibilityNote}
             </p>
-            <label className="text-xs font-medium">{gwSpec.credentialLabels.keyIdLabel}
-              <input value={gwKeyId} onChange={(e) => setGwKeyId(e.target.value)} autoComplete="off" className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-xs" />
-            </label>
-            <label className="text-xs font-medium">{gwSpec.credentialLabels.keySecretLabel}
-              <input type="password" value={gwKeySecret} onChange={(e) => setGwKeySecret(e.target.value)} autoComplete="new-password" className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-xs" />
-            </label>
-            <label className="text-xs font-medium">{gwSpec.credentialLabels.webhookSecretLabel}
-              <input type="password" value={gwWebhookSecret} onChange={(e) => setGwWebhookSecret(e.target.value)} autoComplete="new-password" className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-xs" />
-            </label>
+            {gwProvider === 'bank_transfer' ? (
+              <>
+                <label className="text-xs font-medium">Account Holder Name *
+                  <input required value={gwBankHolder} onChange={(e) => setGwBankHolder(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 text-xs" />
+                </label>
+                <label className="text-xs font-medium">Bank Name *
+                  <input required value={gwBankName} onChange={(e) => setGwBankName(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 text-xs" />
+                </label>
+                <label className="text-xs font-medium">Account Number *
+                  <input required value={gwBankAccount} onChange={(e) => setGwBankAccount(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-xs" />
+                </label>
+                <label className="text-xs font-medium">IFSC / SWIFT Code *
+                  <input required value={gwBankIfsc} onChange={(e) => setGwBankIfsc(e.target.value.toUpperCase())} className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-xs" />
+                </label>
+                <label className="text-xs font-medium">Branch Name *
+                  <input required value={gwBankBranch} onChange={(e) => setGwBankBranch(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 text-xs" />
+                </label>
+                <label className="text-xs font-medium">Optional UPI ID
+                  <input value={gwBankUpi} onChange={(e) => setGwBankUpi(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-xs" />
+                </label>
+              </>
+            ) : (
+              <>
+                <label className="text-xs font-medium">{gwSpec.credentialLabels.keyIdLabel}
+                  <input value={gwKeyId} onChange={(e) => setGwKeyId(e.target.value)} autoComplete="off" className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-xs" />
+                </label>
+                <label className="text-xs font-medium">{gwSpec.credentialLabels.keySecretLabel}
+                  <input type="password" value={gwKeySecret} onChange={(e) => setGwKeySecret(e.target.value)} autoComplete="new-password" className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-xs" />
+                </label>
+                <label className="text-xs font-medium">{gwSpec.credentialLabels.webhookSecretLabel}
+                  <input type="password" value={gwWebhookSecret} onChange={(e) => setGwWebhookSecret(e.target.value)} autoComplete="new-password" className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-xs" />
+                </label>
+              </>
+            )}
             {gwProvider === 'upi_qr' && (
               <label className="md:col-span-2 lg:col-span-3 text-xs font-medium">
                 Upload Your UPI QR Code Image (PNG/JPEG/WebP, max 5 MB)

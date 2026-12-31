@@ -6,7 +6,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
-  QrCode,
+  ExternalLink,
   RefreshCw,
   ShieldCheck,
   Upload,
@@ -14,10 +14,29 @@ import {
 import { BizVoxaLogo } from '@/components/bizvoxa/bizvoxa-logo';
 import { CurrencySelector } from '@/components/bizvoxa/currency-selector';
 import { useGlobalConfig } from '@/components/bizvoxa/global-config-provider';
+import { PaymentMethodDetails } from '@/components/bizvoxa/payment-method-details';
 import { createClient } from '@/lib/supabase/client';
 import { GATEWAY_REGISTRY } from '@/lib/payments/registry';
-import { buildUpiDeepLink } from '@/lib/payments/upi-qr';
+import {
+  computePayableBreakdown,
+  formatGatewayOptionLabel,
+} from '@/lib/payments/payable-summary';
 import type { PaymentProvider } from '@/lib/payments/adapter';
+
+interface HistoryItem {
+  id: string;
+  submissionRef: string;
+  planName: string;
+  billing_interval: string | null;
+  provider: string;
+  amount_minor: number;
+  currency: string;
+  status: string;
+  offline_reference_note: string | null;
+  rejection_reason: string | null;
+  proofSignedUrl: string | null;
+  created_at: string;
+}
 
 interface ActivationData {
   activation: {
@@ -42,6 +61,14 @@ interface ActivationData {
     public_config: Record<string, unknown>;
     qrSignedUrl: string | null;
   }>;
+  history: HistoryItem[];
+}
+
+function statusBadge(status: string): { label: string; cls: string } {
+  if (status === 'paid' || status === 'offline_verified') return { label: 'Approved', cls: 'bg-[#E6F4EE] text-[#00473D]' };
+  if (status === 'offline_awaiting_verification') return { label: 'Pending Verification', cls: 'bg-amber-500/15 text-amber-900 dark:text-amber-300' };
+  if (status === 'failed' || status === 'rejected') return { label: 'Rejected', cls: 'bg-[#FFEDE9] text-[#5D1807]' };
+  return { label: status, cls: 'bg-muted text-muted-foreground' };
 }
 
 export function ActivationGateClient() {
@@ -53,7 +80,8 @@ export function ActivationGateClient() {
   const [utr, setUtr] = useState('');
   const [proofPath, setProofPath] = useState('');
   const [uploading, setUploading] = useState(false);
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [feedback, setFeedback] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
 
   const load = useCallback(async () => {
     const res = await fetch('/api/onboarding/activation', { cache: 'no-store' });
@@ -91,7 +119,11 @@ export function ActivationGateClient() {
       email: data.userEmail,
       options: { emailRedirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent('/onboarding/activate')}` },
     });
-    setFeedback(error ? error.message : `Verification email resent to ${data.userEmail}.`);
+    setFeedback(
+      error
+        ? { tone: 'err', text: error.message }
+        : { tone: 'ok', text: `Verification email resent to ${data.userEmail}.` }
+    );
   }
 
   async function handleProofUpload(e: React.ChangeEvent<HTMLInputElement>) {
@@ -105,34 +137,50 @@ export function ActivationGateClient() {
     const res = await fetch('/api/payments/media', { method: 'POST', body: fd });
     const body = (await res.json().catch(() => ({}))) as { error?: string; path?: string };
     setUploading(false);
-    if (!res.ok || !body.path) { setFeedback(body.error ?? 'Proof upload failed.'); return; }
+    if (!res.ok || !body.path) {
+      setFeedback({ tone: 'err', text: body.error ?? 'Proof upload failed.' });
+      return;
+    }
     setProofPath(body.path);
-    setFeedback('Payment proof uploaded securely (PNG/JPEG/WebP verified).');
+    setFeedback({ tone: 'ok', text: 'Payment proof screenshot uploaded securely (PNG/JPEG/WebP verified).' });
   }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (submitting) return;
     setFeedback(null);
     const opt = data?.paymentOptions.find((o) => o.id === optionId);
-    if (!opt || !planId) { setFeedback('Select a plan and payment method.'); return; }
-    const res = await fetch('/api/onboarding/activation', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        planId,
-        billingInterval: interval,
-        currency: selectedCurrency,
-        provider: opt.provider,
-        connectionId: opt.id,
-        utrReference: utr || undefined,
-        proofStoragePath: proofPath || undefined,
-      }),
-    });
-    const body = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
-    if (!res.ok) { setFeedback(body.error ?? 'Submission failed.'); return; }
-    setFeedback(body.message ?? 'Activation payment submitted.');
-    setUtr('');
-    await load();
+    if (!opt || !planId) {
+      setFeedback({ tone: 'err', text: 'Select a plan and payment method.' });
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const res = await fetch('/api/onboarding/activation', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          planId,
+          billingInterval: interval,
+          currency: selectedCurrency,
+          provider: opt.provider,
+          connectionId: opt.id,
+          utrReference: utr || undefined,
+          proofStoragePath: proofPath || undefined,
+        }),
+      });
+      const body = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
+      if (!res.ok) {
+        setFeedback({ tone: 'err', text: body.error ?? 'Submission failed.' });
+        return;
+      }
+      setFeedback({ tone: 'ok', text: body.message ?? 'Payment submitted successfully for verification.' });
+      setUtr('');
+      setProofPath('');
+      await load();
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   const act = data?.activation;
@@ -141,21 +189,21 @@ export function ActivationGateClient() {
   const explicitPrice = selectedPlan
     ? data?.planPrices.find((pp) => pp.plan_id === selectedPlan.id && pp.currency_code === selectedCurrency)
     : undefined;
-  const priceMinor =
+  const baseMinor =
     interval === 'annual'
       ? (explicitPrice?.annual_price_minor ?? (selectedPlan?.currency === selectedCurrency ? selectedPlan?.annual_price_minor : null))
       : (explicitPrice?.monthly_price_minor ?? (selectedPlan?.currency === selectedCurrency ? selectedPlan?.monthly_price_minor : null));
 
+  const payable = baseMinor !== null && baseMinor !== undefined
+    ? computePayableBreakdown({ baseMinor, currency: selectedCurrency })
+    : null;
+  const formattedAmount = payable ? formatMinor(payable.totalMinor, selectedCurrency) : `Pending (${selectedCurrency})`;
   const isManual = selectedOpt ? GATEWAY_REGISTRY[selectedOpt.provider]?.isOffline : false;
-  const upiVpa = typeof selectedOpt?.public_config?.vpa === 'string' ? selectedOpt.public_config.vpa : '';
-  const payeeName = typeof selectedOpt?.public_config?.payeeName === 'string' ? selectedOpt.public_config.payeeName : 'BizVoxa';
 
   return (
     <div className="mx-auto max-w-4xl space-y-6 px-4 py-10 sm:px-6">
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border pb-4">
-        <div className="flex items-center gap-3">
-          <BizVoxaLogo variant="full" className="h-8 w-auto" />
-        </div>
+        <BizVoxaLogo variant="full" className="h-8 w-auto" />
         <div className="flex items-center gap-2">
           <CurrencySelector compact ariaLabel="Activation pricing currency" />
           <button type="button" onClick={() => void load()} className="inline-flex items-center gap-1 rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-muted">
@@ -164,7 +212,7 @@ export function ActivationGateClient() {
         </div>
       </div>
 
-      {/* 5-step onboarding status tracker */}
+      {/* Independent Status Tracker */}
       <div className="grid gap-3 sm:grid-cols-3">
         {[
           { label: 'Step 3 · Email Verification', ok: Boolean(act?.emailVerified), value: act?.emailVerified ? 'Verified' : 'Pending email link' },
@@ -204,7 +252,18 @@ export function ActivationGateClient() {
         </div>
       )}
 
-      {feedback && <div role="status" className="rounded-lg border border-border bg-muted/60 px-4 py-2.5 text-sm">{feedback}</div>}
+      {feedback && (
+        <div
+          role={feedback.tone === 'err' ? 'alert' : 'status'}
+          className={`rounded-xl border px-4 py-3 text-sm font-medium ${
+            feedback.tone === 'ok'
+              ? 'border-[#006B5C]/40 bg-[#E6F4EE] text-[#00382E]'
+              : 'border-[#BA1A1A]/40 bg-[#FFEDE9] text-[#5D1807]'
+          }`}
+        >
+          {feedback.text}
+        </div>
+      )}
 
       {!act?.canAccessDashboard && (
         <form onSubmit={(e) => void handleSubmit(e)} className="space-y-5 rounded-2xl border border-border bg-card p-6">
@@ -233,11 +292,16 @@ export function ActivationGateClient() {
             </label>
           </div>
 
-          <div className="rounded-lg border border-border bg-background p-4 text-sm">
-            <span className="text-muted-foreground">Payable ({selectedCurrency}): </span>
-            <span className="font-mono font-bold text-foreground">
-              {priceMinor !== null && priceMinor !== undefined ? formatMinor(priceMinor, selectedCurrency) : `Pending admin pricing in ${selectedCurrency}`}
-            </span>
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-background p-4 text-sm">
+            <div>
+              <span className="text-muted-foreground">Total Payable ({selectedCurrency}): </span>
+              <span className="font-mono font-extrabold text-foreground">{formattedAmount}</span>
+            </div>
+            {selectedPlan && (
+              <span className="text-xs text-muted-foreground">
+                {selectedPlan.name} · {interval} (exact amount encoded in QR)
+              </span>
+            )}
           </div>
 
           {(data?.paymentOptions ?? []).length === 0 ? (
@@ -250,33 +314,23 @@ export function ActivationGateClient() {
                 Select Payment Method
                 <select value={optionId} onChange={(e) => setOptionId(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 text-sm">
                   {(data?.paymentOptions ?? []).map((o) => (
-                    <option key={o.id} value={o.id}>{o.display_label} ({GATEWAY_REGISTRY[o.provider]?.name ?? o.provider})</option>
+                    <option key={o.id} value={o.id}>
+                      {formatGatewayOptionLabel(o.display_label, GATEWAY_REGISTRY[o.provider]?.name ?? o.provider)}
+                    </option>
                   ))}
                 </select>
               </label>
 
-              {selectedOpt?.provider === 'upi_qr' && (
-                <div className="grid gap-4 rounded-xl border border-[#006B5C]/30 bg-[#E6F4EE]/40 p-4 sm:grid-cols-2">
-                  <div>
-                    <p className="flex items-center gap-1.5 text-sm font-bold text-[#00382E]"><QrCode className="h-4 w-4" aria-hidden="true" />Scan &amp; Pay via UPI / VPA</p>
-                    {upiVpa && <p className="mt-2 font-mono text-sm font-bold text-foreground">VPA: {upiVpa}</p>}
-                    <p className="mt-1 text-xs text-muted-foreground">Payee: {payeeName}</p>
-                    {upiVpa && (
-                      <a
-                        href={buildUpiDeepLink({ vpa: upiVpa, payeeName, amountMajor: priceMinor ? priceMinor / 100 : undefined, currency: selectedCurrency, note: `BizVoxa ${act?.tenantName ?? ''}` })}
-                        className="mt-3 inline-flex rounded-lg bg-[#006B5C] px-3 py-1.5 text-xs font-semibold text-white"
-                      >
-                        Open UPI App
-                      </a>
-                    )}
-                  </div>
-                  {selectedOpt.qrSignedUrl && (
-                    <div className="flex justify-center">
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img src={selectedOpt.qrSignedUrl} alt="BizVoxa UPI payment QR code" className="h-44 w-44 rounded-lg border border-border bg-white object-contain p-2" />
-                    </div>
-                  )}
-                </div>
+              {selectedOpt && (
+                <PaymentMethodDetails
+                  provider={selectedOpt.provider}
+                  publicConfig={selectedOpt.public_config ?? {}}
+                  qrSignedUrl={selectedOpt.qrSignedUrl}
+                  totalMinor={payable?.totalMinor ?? null}
+                  currency={selectedCurrency}
+                  formattedAmount={formattedAmount}
+                  referenceNote={`${selectedPlan?.name ?? 'BizVoxa'} ${interval}`}
+                />
               )}
 
               {isManual && (
@@ -298,15 +352,79 @@ export function ActivationGateClient() {
 
               <button
                 type="submit"
-                disabled={priceMinor === null || priceMinor === undefined}
+                disabled={submitting || !payable}
                 className="w-full rounded-lg bg-[#006B5C] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#00584B] disabled:opacity-50"
               >
-                {isManual ? 'Submit Payment for Admin Verification' : 'Proceed to Verified Gateway Payment'}
+                {submitting
+                  ? 'Submitting...'
+                  : isManual
+                    ? 'Submit Payment for Admin Verification'
+                    : 'Proceed to Verified Gateway Payment'}
               </button>
             </>
           )}
         </form>
       )}
+
+      {/* Submitted Payment Verification History */}
+      <section className="overflow-x-auto rounded-2xl border border-border bg-card" tabIndex={0} aria-label="Submitted activation payments">
+        <div className="flex items-center justify-between border-b border-border px-5 py-3">
+          <h2 className="text-sm font-bold text-foreground">Submitted Payment Details &amp; Verification Status ({data?.history?.length ?? 0})</h2>
+          <button type="button" onClick={() => void load()} className="text-xs font-semibold text-[#006B5C] hover:underline">Refresh status</button>
+        </div>
+        <table className="w-full min-w-[680px] text-left text-xs">
+          <thead className="bg-muted/40 uppercase text-muted-foreground">
+            <tr>
+              <th className="px-4 py-2.5">Submission Ref / Date</th>
+              <th className="px-4 py-2.5">Plan / Cycle</th>
+              <th className="px-4 py-2.5">Method / UTR</th>
+              <th className="px-4 py-2.5">Amount</th>
+              <th className="px-4 py-2.5">Status</th>
+              <th className="px-4 py-2.5">Proof / Remarks</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border/70">
+            {(data?.history ?? []).length === 0 ? (
+              <tr><td colSpan={6} className="px-4 py-5 text-center text-muted-foreground">No payment submissions yet.</td></tr>
+            ) : (
+              (data?.history ?? []).map((h) => {
+                const badge = statusBadge(h.status);
+                return (
+                  <tr key={h.id}>
+                    <td className="px-4 py-2.5">
+                      <p className="font-mono font-semibold text-foreground">{h.submissionRef}</p>
+                      <p className="text-[11px] text-muted-foreground">{new Date(h.created_at).toLocaleString('en-IN')}</p>
+                    </td>
+                    <td className="px-4 py-2.5">
+                      <p className="font-semibold">{h.planName}</p>
+                      <p className="text-[11px] text-muted-foreground">{h.billing_interval ?? 'monthly'}</p>
+                    </td>
+                    <td className="px-4 py-2.5">
+                      <p className="font-mono">{GATEWAY_REGISTRY[h.provider as PaymentProvider]?.name ?? h.provider}</p>
+                      {h.offline_reference_note && <p className="font-mono text-[11px] text-muted-foreground">UTR: {h.offline_reference_note}</p>}
+                    </td>
+                    <td className="px-4 py-2.5 font-mono font-semibold">{formatMinor(Number(h.amount_minor), h.currency)}</td>
+                    <td className="px-4 py-2.5">
+                      <span className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${badge.cls}`}>{badge.label}</span>
+                    </td>
+                    <td className="px-4 py-2.5">
+                      {h.proofSignedUrl && (
+                        <a href={h.proofSignedUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-semibold text-[#006B5C] hover:underline">
+                          View Proof <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                        </a>
+                      )}
+                      {h.rejection_reason && (
+                        <p className="mt-0.5 text-[11px] font-medium text-[#BA1A1A]">Reason: {h.rejection_reason}</p>
+                      )}
+                      {!h.proofSignedUrl && !h.rejection_reason && <span className="text-muted-foreground">—</span>}
+                    </td>
+                  </tr>
+                );
+              })
+            )}
+          </tbody>
+        </table>
+      </section>
     </div>
   );
 }

@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import {
   Building2,
@@ -89,8 +90,23 @@ const NAV_ITEMS: ReadonlyArray<{ key: TabKey; label: string; icon: typeof Layout
   { key: 'audit', label: 'Audit Logs', icon: ScrollText },
 ];
 
+const VALID_TABS = new Set<string>(NAV_ITEMS.map((i) => i.key));
+
 export function SuperAdminControlCenter({ operatorEmail }: { operatorEmail?: string }) {
-  const [tab, setTab] = useState<TabKey>('overview');
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const rawTab = searchParams.get('tab') ?? 'overview';
+  const tab: TabKey = VALID_TABS.has(rawTab) ? (rawTab as TabKey) : 'overview';
+
+  const setTab = useCallback(
+    (next: TabKey) => {
+      const params = new URLSearchParams(searchParams.toString());
+      params.set('tab', next);
+      router.replace(`/admin?${params.toString()}`, { scroll: false });
+    },
+    [router, searchParams]
+  );
+
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [overview, setOverview] = useState<OverviewData | null>(null);
 
@@ -127,7 +143,7 @@ export function SuperAdminControlCenter({ operatorEmail }: { operatorEmail?: str
         aria-label="Super Admin navigation"
       >
         <div className="flex h-16 items-center justify-between border-b border-border px-4">
-          <Link href="/admin" className="flex items-center gap-2.5">
+          <Link href="/admin?tab=overview" className="flex items-center gap-2.5">
             <BizVoxaLogo variant="icon" className="h-8 w-8" />
             <div>
               <p className="text-sm font-extrabold tracking-tight text-[#101828] dark:text-foreground">BizVoxa</p>
@@ -147,6 +163,7 @@ export function SuperAdminControlCenter({ operatorEmail }: { operatorEmail?: str
                 <li key={item.key}>
                   <button
                     type="button"
+                    aria-current={active ? 'page' : undefined}
                     onClick={() => {
                       setTab(item.key);
                       setDrawerOpen(false);
@@ -227,7 +244,7 @@ export function SuperAdminControlCenter({ operatorEmail }: { operatorEmail?: str
                   <div className="mt-3 flex flex-wrap gap-2">
                     <button type="button" onClick={() => setTab('companies')} className="rounded-lg bg-[#006B5C] px-3 py-1.5 text-xs font-semibold text-white">Manage Companies</button>
                     <button type="button" onClick={() => setTab('users')} className="rounded-lg border border-border px-3 py-1.5 text-xs font-semibold hover:bg-muted">Create / Manage Users</button>
-                    <button type="button" onClick={() => setTab('platform-gateways')} className="rounded-lg border border-border px-3 py-1.5 text-xs font-semibold hover:bg-muted">Platform Gateways (7)</button>
+                    <button type="button" onClick={() => setTab('platform-gateways')} className="rounded-lg border border-border px-3 py-1.5 text-xs font-semibold hover:bg-muted">Platform Gateways &amp; Approvals</button>
                     <button type="button" onClick={() => setTab('branding-currencies')} className="rounded-lg border border-border px-3 py-1.5 text-xs font-semibold hover:bg-muted">Branding &amp; Currencies</button>
                     <button type="button" onClick={() => setTab('backups')} className="rounded-lg bg-[#101828] px-3 py-1.5 text-xs font-semibold text-white">Company &amp; Platform Backups</button>
                     <button type="button" onClick={() => setTab('tracking')} className="rounded-lg border border-border px-3 py-1.5 text-xs font-semibold hover:bg-muted">GTM &amp; Tawk.to CRUD</button>

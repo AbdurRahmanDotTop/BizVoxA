@@ -76,19 +76,34 @@ function SignupPageInner() {
   if (inviteToken) {
     return <InviteSignupForm inviteToken={inviteToken} />;
   }
-  return <SubscriptionFirstSignup preselectedCode={searchParams.get("plan")} />;
+  return (
+    <SubscriptionFirstSignup
+      preselectedCode={searchParams.get("plan")}
+      preselectedInterval={searchParams.get("interval") === "annual" ? "annual" : "monthly"}
+      preselectedCurrency={searchParams.get("currency")}
+    />
+  );
 }
 
-function SubscriptionFirstSignup({ preselectedCode }: { preselectedCode: string | null }) {
+function SubscriptionFirstSignup({
+  preselectedCode,
+  preselectedInterval,
+  preselectedCurrency,
+}: {
+  preselectedCode: string | null;
+  preselectedInterval: "monthly" | "annual";
+  preselectedCurrency: string | null;
+}) {
   const router = useRouter();
-  const { selectedCurrency } = useGlobalConfig();
+  const { selectedCurrency, setSelectedCurrency, currencies } = useGlobalConfig();
   const supabaseConfigured = isSupabaseConfigured();
 
   const [step, setStep] = useState<1 | 2>(1);
-  const [interval, setInterval] = useState<"monthly" | "annual">("monthly");
+  const [interval, setInterval] = useState<"monthly" | "annual">(preselectedInterval);
   const [plans, setPlans] = useState<SignupPlan[]>([]);
   const [loadingPlans, setLoadingPlans] = useState(true);
   const [selectedPlanId, setSelectedPlanId] = useState<string>("");
+  const [userExplicitlyPicked, setUserExplicitlyPicked] = useState(false);
 
   const [companyName, setCompanyName] = useState("");
   const [fullName, setFullName] = useState("");
@@ -106,6 +121,15 @@ function SubscriptionFirstSignup({ preselectedCode }: { preselectedCode: string 
     hasSession: boolean;
   } | null>(null);
 
+  // Apply explicit `?currency=` passed from /pricing when valid & active
+  useEffect(() => {
+    if (!preselectedCurrency) return;
+    const upper = preselectedCurrency.toUpperCase();
+    if (currencies.some((c) => c.code === upper && c.isActive) && upper !== selectedCurrency) {
+      setSelectedCurrency(upper);
+    }
+  }, [currencies, preselectedCurrency, selectedCurrency, setSelectedCurrency]);
+
   useEffect(() => {
     let cancelled = false;
     async function init() {
@@ -119,13 +143,22 @@ function SubscriptionFirstSignup({ preselectedCode }: { preselectedCode: string 
           const body = (await res.json()) as { plans?: SignupPlan[] };
           const list = body.plans ?? [];
           setPlans(list);
-          if (!selectedPlanId) {
-            const match = preselectedCode
-              ? list.find((p) => p.code === preselectedCode && !p.isCustomQuote && p.id)
-              : list.find((p) => p.highlighted && !p.isCustomQuote && p.id) ??
-                list.find((p) => !p.isCustomQuote && p.id);
-            if (match?.id) setSelectedPlanId(match.id);
-          }
+          // Only auto-pick when user has NOT explicitly selected a plan yet;
+          // explicit `?plan=<code>` from /pricing ALWAYS takes precedence over default!
+          setSelectedPlanId((prev) => {
+            if (userExplicitlyPicked && prev && list.some((p) => p.id === prev)) return prev;
+            if (prev && list.some((p) => p.id === prev)) return prev;
+            if (preselectedCode) {
+              const explicit = list.find(
+                (p) => p.code.toLowerCase() === preselectedCode.toLowerCase() && !p.isCustomQuote && p.id
+              );
+              if (explicit?.id) return explicit.id;
+            }
+            const fallback =
+              list.find((p) => p.highlighted && !p.isCustomQuote && p.id) ??
+              list.find((p) => !p.isCustomQuote && p.id);
+            return fallback?.id ?? "";
+          });
         }
       } finally {
         if (!cancelled) setLoadingPlans(false);
@@ -135,7 +168,7 @@ function SubscriptionFirstSignup({ preselectedCode }: { preselectedCode: string 
     return () => {
       cancelled = true;
     };
-  }, [preselectedCode, selectedCurrency, selectedPlanId]);
+  }, [preselectedCode, selectedCurrency, userExplicitlyPicked]);
 
   const selectedPlan = plans.find((p) => p.id === selectedPlanId);
 
@@ -419,6 +452,7 @@ function SubscriptionFirstSignup({ preselectedCode }: { preselectedCode: string 
                           type="button"
                           onClick={() => {
                             if (p.id) {
+                              setUserExplicitlyPicked(true);
                               setSelectedPlanId(p.id);
                               setError(null);
                             }

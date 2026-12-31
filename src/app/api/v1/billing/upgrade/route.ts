@@ -5,6 +5,7 @@ import { requirePermission } from '@/lib/tenancy/context';
 import { toErrorResponse } from '@/lib/auth/account';
 import { createServiceClient } from '@/lib/supabase/service';
 import { ALL_PAYMENT_PROVIDERS, GATEWAY_REGISTRY } from '@/lib/payments/registry';
+import { computePayableBreakdown } from '@/lib/payments/payable-summary';
 import type { PaymentProvider } from '@/lib/payments/adapter';
 import { getSuperAdminEmails } from '@/lib/activation/gate';
 import { sendLifecycleEmail } from '@/lib/email/templates';
@@ -56,7 +57,7 @@ export async function GET() {
         .order('is_default', { ascending: false }),
       admin
         .from('platform_payment_intents')
-        .select('id, provider, purpose, amount_minor, currency, status, offline_reference_note, rejection_reason, plan_id, billing_interval, is_activation_payment, created_at')
+        .select('id, platform_invoice_id, provider, purpose, amount_minor, currency, status, offline_reference_note, payment_proof_path, rejection_reason, plan_id, billing_interval, is_activation_payment, verified_at, created_at, idempotency_key')
         .eq('tenant_id', ctx.tenantId)
         .order('created_at', { ascending: false })
         .limit(50),
@@ -80,13 +81,31 @@ export async function GET() {
       })
     );
 
+    const planNameMap = new Map((plansRes.data ?? []).map((p) => [p.id, p.name]));
+    const invNumMap = new Map((invoicesRes.data ?? []).map((iv) => [iv.id, iv.invoice_number]));
+    const enrichedIntents = await Promise.all(
+      (intentsRes.data ?? []).map(async (item) => {
+        let proofSignedUrl: string | null = null;
+        if (item.payment_proof_path) {
+          const { data: signed } = await admin.storage.from('payment-media').createSignedUrl(item.payment_proof_path, 600);
+          proofSignedUrl = signed?.signedUrl ?? null;
+        }
+        return {
+          ...item,
+          planName: item.plan_id ? (planNameMap.get(item.plan_id) ?? 'Subscription Plan') : 'Subscription Plan',
+          submissionRef: (item.platform_invoice_id ? invNumMap.get(item.platform_invoice_id) : null) ?? item.idempotency_key,
+          proofSignedUrl,
+        };
+      })
+    );
+
     return NextResponse.json({
       entitlements: matrix,
       plans: plansRes.data ?? [],
       planPrices: pricesRes.data ?? [],
       paymentOptions,
       history: {
-        intents: intentsRes.data ?? [],
+        intents: enrichedIntents,
         invoices: invoicesRes.data ?? [],
       },
     });
@@ -123,15 +142,31 @@ export async function POST(request: NextRequest) {
         ? (planPrice?.annual_price_minor ?? (plan.currency === parsed.data.currency ? plan.annual_price_minor : null))
         : (planPrice?.monthly_price_minor ?? (plan.currency === parsed.data.currency ? plan.monthly_price_minor : null));
 
-    const amountMinor = rawPrice !== null && Number(rawPrice) > 0 ? Number(rawPrice) : null;
-    if (amountMinor === null) {
+    const baseMinor = rawPrice !== null && Number(rawPrice) > 0 ? Number(rawPrice) : null;
+    if (baseMinor === null) {
       return NextResponse.json({ error: `No published price configured for ${plan.name} in ${parsed.data.currency}.` }, { status: 409 });
     }
+    const payable = computePayableBreakdown({ baseMinor, currency: parsed.data.currency });
+    const amountMinor = payable.totalMinor;
 
     const providerKey = parsed.data.provider as PaymentProvider;
     const isManual = GATEWAY_REGISTRY[providerKey].isOffline;
     if (isManual && (!parsed.data.utrReference || parsed.data.utrReference.length < 3)) {
       return NextResponse.json({ error: 'UTR / transaction reference number (min 3 characters) is required for manual upgrade payment.' }, { status: 400 });
+    }
+
+    if (isManual && parsed.data.utrReference) {
+      const { data: dup } = await admin
+        .from('platform_payment_intents')
+        .select('id')
+        .eq('tenant_id', ctx.tenantId)
+        .eq('status', 'offline_awaiting_verification')
+        .ilike('offline_reference_note', parsed.data.utrReference.trim())
+        .limit(1)
+        .maybeSingle();
+      if (dup) {
+        return NextResponse.json({ error: `A payment submission with reference "${parsed.data.utrReference}" is already pending verification.` }, { status: 409 });
+      }
     }
 
     const invNumber = `BVX-UPG-${new Date().getUTCFullYear()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
@@ -221,9 +256,11 @@ export async function POST(request: NextRequest) {
         invoice: inv,
         intent,
         mode: isManual ? 'manual_review' : 'gateway_pending',
+        submissionRef: inv.invoice_number,
+        payable,
         message: isManual
-          ? `Upgrade request to ${plan.name} submitted. New features unlock once a BizVoxa Super Admin approves your payment.`
-          : `Upgrade payment intent created for ${plan.name}. New features unlock automatically once the gateway confirms payment.`,
+          ? `Upgrade payment submitted successfully! Reference ID: ${inv.invoice_number}. New features unlock once a BizVoxa Super Admin approves your payment.`
+          : `Upgrade payment intent created (Ref: ${inv.invoice_number}) for ${plan.name}. New features unlock automatically once the gateway confirms payment.`,
       },
       { status: 201 }
     );

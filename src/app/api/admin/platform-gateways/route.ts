@@ -66,8 +66,13 @@ export async function POST(request: NextRequest) {
     }
 
     const safePublicConfig = { ...parsed.data.publicConfig };
-    if (parsed.data.provider === 'bank_transfer' && parsed.data.keyId) {
-      safePublicConfig.accountMasked = maskAccountNumber(parsed.data.keyId);
+    if (parsed.data.provider === 'bank_transfer') {
+      const acctRaw = typeof safePublicConfig.accountNumber === 'string' && safePublicConfig.accountNumber.trim()
+        ? safePublicConfig.accountNumber.trim()
+        : parsed.data.keyId;
+      if (acctRaw) {
+        safePublicConfig.accountMasked = maskAccountNumber(acctRaw);
+      }
     }
 
     const admin = createServiceClient();
@@ -132,7 +137,13 @@ export async function PATCH(request: NextRequest) {
     if (parsed.data.environment !== undefined) patch.environment = parsed.data.environment;
     if (parsed.data.isActive !== undefined) patch.is_active = parsed.data.isActive;
     if (parsed.data.isDefault !== undefined) patch.is_default = parsed.data.isDefault;
-    if (parsed.data.publicConfig !== undefined) patch.public_config = parsed.data.publicConfig;
+    if (parsed.data.publicConfig !== undefined) {
+      const nextCfg = { ...parsed.data.publicConfig };
+      if (typeof nextCfg.accountNumber === 'string' && nextCfg.accountNumber.trim()) {
+        nextCfg.accountMasked = maskAccountNumber(nextCfg.accountNumber.trim());
+      }
+      patch.public_config = nextCfg;
+    }
     if (parsed.data.keyId) patch.key_id_enc = encrypt(parsed.data.keyId);
     if (parsed.data.keySecret) patch.key_secret_enc = encrypt(parsed.data.keySecret);
     if (parsed.data.webhookSecret) patch.webhook_secret_enc = encrypt(parsed.data.webhookSecret);

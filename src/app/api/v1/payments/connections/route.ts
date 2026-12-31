@@ -82,8 +82,12 @@ export async function POST(request: NextRequest) {
     }
 
     const safePublicConfig = { ...parsed.data.publicConfig };
-    if (parsed.data.provider === 'bank_transfer' && parsed.data.keyId) {
-      safePublicConfig.accountMasked = maskAccountNumber(parsed.data.keyId);
+    if (parsed.data.provider === 'bank_transfer') {
+      const acctRaw =
+        typeof safePublicConfig.accountNumber === 'string' && safePublicConfig.accountNumber.trim()
+          ? safePublicConfig.accountNumber.trim()
+          : parsed.data.keyId;
+      if (acctRaw) safePublicConfig.accountMasked = maskAccountNumber(acctRaw);
     }
 
     const admin = createServiceClient();

@@ -5,8 +5,8 @@ import {
   ArrowUpRight,
   Check,
   CreditCard,
+  ExternalLink,
   Lock,
-  QrCode,
   RefreshCw,
   ShieldCheck,
   Upload,
@@ -14,8 +14,12 @@ import {
 import { CurrencySelector } from '@/components/bizvoxa/currency-selector';
 import { useGlobalConfig } from '@/components/bizvoxa/global-config-provider';
 import { useFeatureEntitlements } from '@/components/bizvoxa/feature-upgrade-gate';
+import { PaymentMethodDetails } from '@/components/bizvoxa/payment-method-details';
 import { GATEWAY_REGISTRY } from '@/lib/payments/registry';
-import { buildUpiDeepLink } from '@/lib/payments/upi-qr';
+import {
+  computePayableBreakdown,
+  formatGatewayOptionLabel,
+} from '@/lib/payments/payable-summary';
 import type { PaymentProvider } from '@/lib/payments/adapter';
 
 interface PlanRow {
@@ -48,6 +52,9 @@ interface BillingPayload {
   history: {
     intents: Array<{
       id: string;
+      submissionRef?: string;
+      planName?: string;
+      billing_interval?: string | null;
       provider: string;
       purpose: string;
       amount_minor: number;
@@ -55,6 +62,7 @@ interface BillingPayload {
       status: string;
       offline_reference_note: string | null;
       rejection_reason: string | null;
+      proofSignedUrl?: string | null;
       created_at: string;
     }>;
     invoices: Array<{
@@ -68,6 +76,13 @@ interface BillingPayload {
   };
 }
 
+function statusBadge(status: string): { label: string; cls: string } {
+  if (status === 'paid' || status === 'offline_verified') return { label: 'Approved', cls: 'bg-[#E6F4EE] text-[#00473D]' };
+  if (status === 'offline_awaiting_verification') return { label: 'Pending Verification', cls: 'bg-amber-500/15 text-amber-900 dark:text-amber-300' };
+  if (status === 'failed' || status === 'rejected') return { label: 'Rejected', cls: 'bg-[#FFEDE9] text-[#5D1807]' };
+  return { label: status, cls: 'bg-muted text-muted-foreground' };
+}
+
 export default function BillingSettingsPage() {
   const { selectedCurrency, formatMinor } = useGlobalConfig();
   const { refresh: refreshEntitlements } = useFeatureEntitlements();
@@ -78,7 +93,8 @@ export default function BillingSettingsPage() {
   const [utr, setUtr] = useState('');
   const [proofPath, setProofPath] = useState('');
   const [uploading, setUploading] = useState(false);
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [feedback, setFeedback] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
 
   const load = useCallback(async () => {
     const res = await fetch('/api/v1/billing/upgrade', { cache: 'no-store' });
@@ -121,35 +137,50 @@ export default function BillingSettingsPage() {
     const res = await fetch('/api/payments/media', { method: 'POST', body: fd });
     const body = (await res.json().catch(() => ({}))) as { error?: string; path?: string };
     setUploading(false);
-    if (!res.ok || !body.path) { setFeedback(body.error ?? 'Proof upload failed.'); return; }
+    if (!res.ok || !body.path) {
+      setFeedback({ tone: 'err', text: body.error ?? 'Proof upload failed.' });
+      return;
+    }
     setProofPath(body.path);
-    setFeedback('Payment proof uploaded securely.');
+    setFeedback({ tone: 'ok', text: 'Payment proof screenshot uploaded securely.' });
   }
 
   async function handleUpgrade(e: React.FormEvent) {
     e.preventDefault();
+    if (submitting) return;
     setFeedback(null);
     const opt = data?.paymentOptions.find((o) => o.id === optionId);
-    if (!opt || !targetPlanId) { setFeedback('Choose a target plan and payment method.'); return; }
-    const res = await fetch('/api/v1/billing/upgrade', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        planId: targetPlanId,
-        billingInterval: interval,
-        currency: selectedCurrency,
-        provider: opt.provider,
-        connectionId: opt.id,
-        utrReference: utr || undefined,
-        proofStoragePath: proofPath || undefined,
-      }),
-    });
-    const body = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
-    if (!res.ok) { setFeedback(body.error ?? 'Could not submit upgrade request.'); return; }
-    setFeedback(body.message ?? 'Upgrade payment submitted.');
-    setUtr('');
-    setProofPath('');
-    await load();
+    if (!opt || !targetPlanId) {
+      setFeedback({ tone: 'err', text: 'Choose a target plan and payment method.' });
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const res = await fetch('/api/v1/billing/upgrade', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          planId: targetPlanId,
+          billingInterval: interval,
+          currency: selectedCurrency,
+          provider: opt.provider,
+          connectionId: opt.id,
+          utrReference: utr || undefined,
+          proofStoragePath: proofPath || undefined,
+        }),
+      });
+      const body = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
+      if (!res.ok) {
+        setFeedback({ tone: 'err', text: body.error ?? 'Could not submit upgrade request.' });
+        return;
+      }
+      setFeedback({ tone: 'ok', text: body.message ?? 'Upgrade payment submitted for verification.' });
+      setUtr('');
+      setProofPath('');
+      await load();
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   const currentPlan = data?.entitlements.currentPlan;
@@ -159,13 +190,15 @@ export default function BillingSettingsPage() {
   const explicitPrice = targetPlan
     ? data?.planPrices.find((pp) => pp.plan_id === targetPlan.id && pp.currency_code === selectedCurrency)
     : undefined;
-  const priceMinor =
+  const baseMinor =
     interval === 'annual'
       ? (explicitPrice?.annual_price_minor ?? (targetPlan?.currency === selectedCurrency ? targetPlan?.annual_price_minor : null))
       : (explicitPrice?.monthly_price_minor ?? (targetPlan?.currency === selectedCurrency ? targetPlan?.monthly_price_minor : null));
 
-  const upiVpa = typeof selectedOpt?.public_config?.vpa === 'string' ? selectedOpt.public_config.vpa : '';
-  const payeeName = typeof selectedOpt?.public_config?.payeeName === 'string' ? selectedOpt.public_config.payeeName : 'BizVoxa';
+  const payable = baseMinor !== null && baseMinor !== undefined
+    ? computePayableBreakdown({ baseMinor, currency: selectedCurrency })
+    : null;
+  const formattedAmount = payable ? formatMinor(payable.totalMinor, selectedCurrency) : `Pending (${selectedCurrency})`;
 
   return (
     <div className="space-y-6">
@@ -201,13 +234,24 @@ export default function BillingSettingsPage() {
           <p className="mt-0.5 text-xs text-muted-foreground">of {Object.keys(data?.entitlements.features ?? {}).length} platform capabilities</p>
         </div>
         <div className="rounded-xl border border-border bg-card p-5">
-          <p className="text-xs font-semibold uppercase text-muted-foreground">Platform Invoices</p>
-          <p className="mt-1 text-2xl font-extrabold text-foreground">{data?.history.invoices.length ?? 0}</p>
+          <p className="text-xs font-semibold uppercase text-muted-foreground">Payment Submissions</p>
+          <p className="mt-1 text-2xl font-extrabold text-foreground">{data?.history.intents.length ?? 0}</p>
           <p className="mt-0.5 text-xs text-muted-foreground">Scoped strictly to your workspace</p>
         </div>
       </div>
 
-      {feedback && <div role="status" className="rounded-lg border border-border bg-muted/60 px-4 py-2.5 text-sm">{feedback}</div>}
+      {feedback && (
+        <div
+          role={feedback.tone === 'err' ? 'alert' : 'status'}
+          className={`rounded-xl border px-4 py-3 text-sm font-medium ${
+            feedback.tone === 'ok'
+              ? 'border-[#006B5C]/40 bg-[#E6F4EE] text-[#00382E]'
+              : 'border-[#BA1A1A]/40 bg-[#FFEDE9] text-[#5D1807]'
+          }`}
+        >
+          {feedback.text}
+        </div>
+      )}
 
       {/* Feature Entitlement Matrix */}
       <section className="rounded-2xl border border-border bg-card p-5">
@@ -262,9 +306,7 @@ export default function BillingSettingsPage() {
           </label>
           <div className="flex flex-col justify-end rounded-lg border border-border bg-background px-3 py-2">
             <span className="text-[11px] text-muted-foreground">Payable ({selectedCurrency})</span>
-            <span className="font-mono text-sm font-bold text-foreground">
-              {priceMinor !== null && priceMinor !== undefined ? formatMinor(priceMinor, selectedCurrency) : `Pending (${selectedCurrency})`}
-            </span>
+            <span className="font-mono text-sm font-bold text-foreground">{formattedAmount}</span>
           </div>
         </div>
 
@@ -278,32 +320,23 @@ export default function BillingSettingsPage() {
               Payment Method
               <select value={optionId} onChange={(e) => setOptionId(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 text-sm">
                 {(data?.paymentOptions ?? []).map((o) => (
-                  <option key={o.id} value={o.id}>{o.display_label} ({GATEWAY_REGISTRY[o.provider]?.name ?? o.provider})</option>
+                  <option key={o.id} value={o.id}>
+                    {formatGatewayOptionLabel(o.display_label, GATEWAY_REGISTRY[o.provider]?.name ?? o.provider)}
+                  </option>
                 ))}
               </select>
             </label>
 
-            {selectedOpt?.provider === 'upi_qr' && (
-              <div className="grid gap-4 rounded-xl border border-[#006B5C]/30 bg-[#E6F4EE]/40 p-4 sm:grid-cols-2">
-                <div>
-                  <p className="flex items-center gap-1.5 text-sm font-bold text-[#00382E]"><QrCode className="h-4 w-4" aria-hidden="true" />UPI / QR Code / VPA</p>
-                  {upiVpa && <p className="mt-1 font-mono text-sm font-bold">{upiVpa}</p>}
-                  {upiVpa && (
-                    <a
-                      href={buildUpiDeepLink({ vpa: upiVpa, payeeName, amountMajor: priceMinor ? priceMinor / 100 : undefined, currency: selectedCurrency, note: `BizVoxa Upgrade ${targetPlan?.name ?? ''}` })}
-                      className="mt-2 inline-flex rounded-md bg-[#006B5C] px-3 py-1.5 text-xs font-semibold text-white"
-                    >
-                      Open UPI App
-                    </a>
-                  )}
-                </div>
-                {selectedOpt.qrSignedUrl && (
-                  <div className="flex justify-center">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src={selectedOpt.qrSignedUrl} alt="BizVoxa UPI QR code" className="h-40 w-40 rounded-lg border border-border bg-white object-contain p-2" />
-                  </div>
-                )}
-              </div>
+            {selectedOpt && (
+              <PaymentMethodDetails
+                provider={selectedOpt.provider}
+                publicConfig={selectedOpt.public_config ?? {}}
+                qrSignedUrl={selectedOpt.qrSignedUrl}
+                totalMinor={payable?.totalMinor ?? null}
+                currency={selectedCurrency}
+                formattedAmount={formattedAmount}
+                referenceNote={`Upgrade ${targetPlan?.name ?? 'BizVoxa'} ${interval}`}
+              />
             )}
 
             {isManual && (
@@ -325,11 +358,15 @@ export default function BillingSettingsPage() {
 
             <button
               type="submit"
-              disabled={!targetPlanId || priceMinor === null || priceMinor === undefined}
+              disabled={submitting || !targetPlanId || !payable}
               className="inline-flex items-center gap-1.5 rounded-lg bg-[#006B5C] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#00584B] disabled:opacity-50"
             >
               <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-              {isManual ? 'Submit Upgrade for Super Admin Verification' : 'Proceed to Verified Upgrade Payment'}
+              {submitting
+                ? 'Submitting...'
+                : isManual
+                  ? 'Submit Upgrade for Super Admin Verification'
+                  : 'Proceed to Verified Upgrade Payment'}
             </button>
           </>
         )}
@@ -338,31 +375,55 @@ export default function BillingSettingsPage() {
       {/* Billing History */}
       <div className="overflow-x-auto rounded-2xl border border-border bg-card" tabIndex={0} aria-label="Workspace billing payment history">
         <div className="border-b border-border px-5 py-3">
-          <h2 className="text-sm font-bold text-foreground">Payment &amp; Upgrade History</h2>
+          <h2 className="text-sm font-bold text-foreground">Payment &amp; Upgrade Verification History ({data?.history.intents.length ?? 0})</h2>
         </div>
-        <table className="w-full text-left text-xs">
+        <table className="w-full min-w-[700px] text-left text-xs">
           <thead className="bg-muted/40 text-muted-foreground uppercase">
             <tr>
-              <th className="px-4 py-2.5">Date</th>
-              <th className="px-4 py-2.5">Provider</th>
+              <th className="px-4 py-2.5">Submission Ref / Date</th>
+              <th className="px-4 py-2.5">Plan / Cycle</th>
+              <th className="px-4 py-2.5">Method / UTR</th>
               <th className="px-4 py-2.5">Amount</th>
               <th className="px-4 py-2.5">Status</th>
-              <th className="px-4 py-2.5">Reference / Note</th>
+              <th className="px-4 py-2.5">Proof / Remarks</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-border/70">
             {(data?.history.intents ?? []).length === 0 ? (
-              <tr><td colSpan={5} className="px-4 py-5 text-center text-muted-foreground">No platform payment records yet.</td></tr>
+              <tr><td colSpan={6} className="px-4 py-5 text-center text-muted-foreground">No platform payment records yet.</td></tr>
             ) : (
-              (data?.history.intents ?? []).map((i) => (
-                <tr key={i.id}>
-                  <td className="px-4 py-2.5">{new Date(i.created_at).toLocaleDateString('en-IN')}</td>
-                  <td className="px-4 py-2.5 font-mono">{i.provider}</td>
-                  <td className="px-4 py-2.5 font-mono font-semibold">{formatMinor(Number(i.amount_minor), i.currency)}</td>
-                  <td className="px-4 py-2.5 font-mono">{i.status}</td>
-                  <td className="px-4 py-2.5">{i.rejection_reason || i.offline_reference_note || '—'}</td>
-                </tr>
-              ))
+              (data?.history.intents ?? []).map((i) => {
+                const badge = statusBadge(i.status);
+                return (
+                  <tr key={i.id}>
+                    <td className="px-4 py-2.5">
+                      <p className="font-mono font-semibold text-foreground">{i.submissionRef ?? i.id.slice(0, 8)}</p>
+                      <p className="text-[11px] text-muted-foreground">{new Date(i.created_at).toLocaleString('en-IN')}</p>
+                    </td>
+                    <td className="px-4 py-2.5">
+                      <p className="font-semibold">{i.planName ?? 'Plan'}</p>
+                      <p className="text-[11px] text-muted-foreground">{i.billing_interval ?? 'monthly'}</p>
+                    </td>
+                    <td className="px-4 py-2.5">
+                      <p className="font-mono">{GATEWAY_REGISTRY[i.provider as PaymentProvider]?.name ?? i.provider}</p>
+                      {i.offline_reference_note && <p className="font-mono text-[11px] text-muted-foreground">UTR: {i.offline_reference_note}</p>}
+                    </td>
+                    <td className="px-4 py-2.5 font-mono font-semibold">{formatMinor(Number(i.amount_minor), i.currency)}</td>
+                    <td className="px-4 py-2.5">
+                      <span className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${badge.cls}`}>{badge.label}</span>
+                    </td>
+                    <td className="px-4 py-2.5">
+                      {i.proofSignedUrl && (
+                        <a href={i.proofSignedUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-semibold text-[#006B5C] hover:underline">
+                          View Proof <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                        </a>
+                      )}
+                      {i.rejection_reason && <p className="mt-0.5 text-[11px] font-medium text-[#BA1A1A]">Reason: {i.rejection_reason}</p>}
+                      {!i.proofSignedUrl && !i.rejection_reason && <span className="text-muted-foreground">—</span>}
+                    </td>
+                  </tr>
+                );
+              })
             )}
           </tbody>
         </table>

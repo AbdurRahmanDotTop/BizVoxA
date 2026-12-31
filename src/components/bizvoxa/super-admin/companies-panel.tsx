@@ -19,6 +19,20 @@ interface TenantDetail {
   workspaces: Array<{ id: string; name: string; slug: string; is_default: boolean }>;
   members: Array<{ id: string; user_id: string; email: string; role: string; is_active: boolean }>;
   subscriptions: Array<{ id: string; plan_id?: string; planName?: string; status: string; billing_interval: string; created_at?: string }>;
+  paymentVerifications?: Array<{
+    id: string;
+    provider: string;
+    purpose: string;
+    amount_minor: number;
+    currency: string;
+    status: string;
+    offline_reference_note: string | null;
+    rejection_reason: string | null;
+    planName?: string | null;
+    billing_interval?: string | null;
+    proofSignedUrl?: string | null;
+    created_at: string;
+  }>;
   waConnections: Array<{ id: string; waba_id: string; phone_number_id: string; status: string }>;
   paymentConnections: Array<{ id: string; provider: string; environment: string; is_active: boolean }>;
   counts: { bookings: number; orders: number; invoices: number };
@@ -480,6 +494,43 @@ export function CompaniesPanel({ onBackupCreated }: { onBackupCreated?: () => vo
               </ul>
             </div>
           </div>
+          {(detail.paymentVerifications?.length ?? 0) > 0 && (
+            <div className="mt-5 rounded-xl border border-amber-500/30 bg-amber-500/5 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-xs font-bold uppercase text-foreground">
+                  Submitted Payment Verifications ({detail.paymentVerifications?.length ?? 0})
+                </h4>
+                <a href="/admin?tab=platform-gateways" className="text-xs font-semibold text-[#006B5C] hover:underline">
+                  Manage All Approvals →
+                </a>
+              </div>
+              <ul className="mt-2 divide-y divide-border text-xs">
+                {(detail.paymentVerifications ?? []).map((pv) => (
+                  <li key={pv.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                    <div>
+                      <p className="font-semibold">
+                        {pv.planName ?? 'Plan'} ({pv.billing_interval ?? 'monthly'}) · {pv.currency} {(Number(pv.amount_minor) / 100).toFixed(2)} · <span className="font-mono">{pv.provider}</span>
+                      </p>
+                      <p className="text-[11px] text-muted-foreground">
+                        UTR: {pv.offline_reference_note || '—'} · {formatDateTime(pv.created_at)}
+                      </p>
+                      {pv.rejection_reason && (
+                        <p className="text-[11px] text-[#BA1A1A]">Reason: {pv.rejection_reason}</p>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {pv.proofSignedUrl && (
+                        <a href={pv.proofSignedUrl} target="_blank" rel="noopener noreferrer" className="font-semibold text-[#006B5C] underline">
+                          Proof
+                        </a>
+                      )}
+                      <StatusPill status={pv.status} />
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </div>
       )}
     </div>

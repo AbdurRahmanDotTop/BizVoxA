@@ -78,8 +78,8 @@ export const TENANT_ROLE_LIST = [
 ] as const;
 
 export function StatusPill({ status }: { status: string }) {
-  const positive = ['active', 'completed', 'connected', 'published', 'enabled', 'restored', 'scheduled', 'closed', 'verified'].includes(status);
-  const warn = ['pending', 'trialing', 'past_due', 'contacted', 'new', 'pending_email', 'pending_payment', 'pending_review', 'pending_gateway', 'pending_manual_review', 'not_started'].includes(status);
+  const positive = ['active', 'completed', 'connected', 'published', 'enabled', 'restored', 'scheduled', 'closed', 'verified', 'paid', 'offline_verified'].includes(status);
+  const warn = ['pending', 'trialing', 'past_due', 'contacted', 'new', 'pending_email', 'pending_payment', 'pending_review', 'pending_gateway', 'pending_manual_review', 'not_started', 'offline_awaiting_verification', 'refund_pending', 'created'].includes(status);
   const danger = ['suspended', 'failed', 'cancelled', 'banned', 'restricted', 'spam', 'rejected', 'inactive'].includes(status);
   const cls = positive
     ? 'bg-[#E6F4EE] text-[#00473D]'

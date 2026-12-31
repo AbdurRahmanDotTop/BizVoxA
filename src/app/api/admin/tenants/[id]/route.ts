@@ -49,6 +49,7 @@ export async function GET(
       auditRes,
       usersRes,
       plansRes,
+      payIntentsRes,
     ] = await Promise.all([
       admin.from('tenant_settings').select('*').eq('tenant_id', id).maybeSingle(),
       admin.from('workspaces').select('*').eq('tenant_id', id),
@@ -63,6 +64,12 @@ export async function GET(
       admin.from('audit_logs').select('id, action, target_type, actor_user_id, metadata, created_at').eq('tenant_id', id).order('created_at', { ascending: false }).limit(25),
       admin.auth.admin.listUsers({ perPage: 200 }),
       admin.from('plans').select('id, name, code'),
+      admin
+        .from('platform_payment_intents')
+        .select('id, provider, purpose, amount_minor, currency, status, offline_reference_note, payment_proof_path, rejection_reason, billing_interval, plan_id, is_activation_payment, created_at')
+        .eq('tenant_id', id)
+        .order('created_at', { ascending: false })
+        .limit(25),
     ]);
 
     const emailMap = new Map((usersRes.data?.users ?? []).map((u) => [u.id, u.email ?? u.id]));
@@ -75,6 +82,20 @@ export async function GET(
       ...s,
       planName: planMap.get(s.plan_id) ?? s.plan_id,
     }));
+    const paymentVerifications = await Promise.all(
+      (payIntentsRes.data ?? []).map(async (p) => {
+        let proofSignedUrl: string | null = null;
+        if (p.payment_proof_path) {
+          const { data: signed } = await admin.storage.from('payment-media').createSignedUrl(p.payment_proof_path, 600);
+          proofSignedUrl = signed?.signedUrl ?? null;
+        }
+        return {
+          ...p,
+          planName: p.plan_id ? (planMap.get(p.plan_id) ?? null) : null,
+          proofSignedUrl,
+        };
+      })
+    );
 
     return NextResponse.json({
       data: {
@@ -83,6 +104,7 @@ export async function GET(
         workspaces: workspacesRes.data ?? [],
         members,
         subscriptions,
+        paymentVerifications,
         waConnections: waRes.data ?? [],
         paymentConnections: payRes.data ?? [],
         counts: {
