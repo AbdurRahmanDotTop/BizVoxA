@@ -5,6 +5,7 @@ import { requirePlatformRole } from '@/lib/auth/platform';
 import { toErrorResponse } from '@/lib/auth/account';
 import { createServiceClient } from '@/lib/supabase/service';
 import { ALL_PAYMENT_PROVIDERS } from '@/lib/payments/registry';
+import { activateTenantAfterVerifiedPayment } from '@/lib/activation/gate';
 
 const FeeRuleSchema = z.object({
   kind: z.literal('fee_rule'),
@@ -194,12 +195,31 @@ export async function PATCH(request: NextRequest) {
           provider_reference: parsed.data.reason,
         });
       }
+      if (intent.is_activation_payment) {
+        await activateTenantAfterVerifiedPayment({
+          tenantId: intent.tenant_id,
+          planId: intent.plan_id,
+          billingInterval: intent.billing_interval ?? 'monthly',
+          actorUserId: operator.userId,
+          source: 'admin_manual_approval',
+          referenceNote: parsed.data.reason,
+        });
+      }
     } else if (parsed.data.action === 'reject_offline') {
       await admin.from('platform_payment_intents').update({
         status: 'failed',
         offline_reference_note: parsed.data.reason,
+        rejection_reason: parsed.data.reason,
         updated_at: nowIso,
       }).eq('id', intent.id);
+      if (intent.is_activation_payment) {
+        await admin.from('tenants').update({
+          payment_verification_status: 'rejected',
+          account_activation_status: 'rejected',
+          activation_rejection_reason: parsed.data.reason,
+          updated_at: nowIso,
+        }).eq('id', intent.tenant_id);
+      }
     } else {
       await admin.from('platform_refunds').insert({
         intent_id: intent.id,

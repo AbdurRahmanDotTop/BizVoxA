@@ -105,7 +105,7 @@ export async function POST(request: NextRequest) {
         .insert({
           intent_id: intent.id,
           tenant_id: ctx.tenantId,
-          method: providerKey === 'cash' ? 'cash' : 'bank_transfer',
+          method: providerKey === 'cash' ? 'cash' : providerKey === 'upi_qr' ? 'upi_qr' : 'bank_transfer',
           claimed_amount_minor: parsed.data.amountMinor,
           currency: parsed.data.currency,
           reference_note: parsed.data.offlineReferenceNote ?? `Customer: ${parsed.data.customerName}`,

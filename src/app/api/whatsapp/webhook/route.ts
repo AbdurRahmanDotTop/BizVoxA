@@ -27,6 +27,7 @@ import { readCappedBody } from '@/lib/whatsapp/webhook-body'
 import { resumeAwaitingReply, runAutomationsForTrigger } from '@/lib/automations/engine'
 import { dispatchInboundToFlows } from '@/lib/flows/engine'
 import { dispatchInboundToAiReply } from '@/lib/ai/auto-reply'
+import { dispatchInboundToWaBooking } from '@/lib/booking/whatsapp-chat-booking'
 import { dispatchWebhookEvent } from '@/lib/webhooks/deliver'
 import {
   applyBroadcastRecipientStatus,
@@ -433,7 +434,8 @@ async function processWebhook(
           // Default ON: the column is NOT NULL DEFAULT TRUE, but a row
           // read before migration 039 lands would have it undefined,
           // and losing attachments is the failure mode worth avoiding.
-          config.mirror_inbound_media !== false
+          config.mirror_inbound_media !== false,
+          phoneNumberId
         )
       }
     }
@@ -619,7 +621,8 @@ async function processMessage(
   accessToken: string,
   // Per-account opt-out for the inbound-media mirror (migration 039).
   // See parseMessageContent for what it turns off.
-  mirrorMedia: boolean
+  mirrorMedia: boolean,
+  phoneNumberId = ''
 ) {
   // Phone number OR business-scoped user ID — Meta sends only the
   // latter for a sender who has adopted a WhatsApp username (#519).
@@ -952,12 +955,30 @@ async function processMessage(
     }).catch((err) => console.error('[automations] dispatch failed:', err))
   }
 
+  // 7-Step WhatsApp Chat-Based Meeting & Appointment Booking Engine.
+  // Runs before AI auto-reply when neither a visual Flow nor a waiting
+  // automation consumed the message, using live services/prices/slots/seats.
+  const bookingPhone = identity.phone || message.from || ''
+  const waBookingResult =
+    !contentConsumed && phoneNumberId && bookingPhone
+      ? await dispatchInboundToWaBooking({
+          accountId,
+          contactId: contactRecord.id,
+          conversationId: conversation.id,
+          customerPhoneE164: bookingPhone.startsWith('+') ? bookingPhone : `+${bookingPhone}`,
+          inboundText,
+          interactiveReplyId,
+          phoneNumberId,
+          accessToken,
+        })
+      : { consumed: false }
+
   // AI auto-reply. Runs only for plain-text inbound the deterministic
   // flow runner did NOT consume (flows win over the LLM), and only when
   // the account has enabled it. Awaited inside `after()` (same reason as
   // the webhook dispatch below); `dispatchInboundToAiReply` owns its
   // eligibility gates + try/catch and never throws.
-  if (!contentConsumed && !interactiveReplyId && inboundText.trim()) {
+  if (!contentConsumed && !waBookingResult.consumed && !interactiveReplyId && inboundText.trim()) {
     await dispatchInboundToAiReply({
       accountId,
       conversationId: conversation.id,

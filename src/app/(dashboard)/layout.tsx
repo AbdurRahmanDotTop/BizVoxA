@@ -1,11 +1,13 @@
-import type { Metadata } from "next";
-import { DashboardShell } from "./dashboard-shell";
+import type { Metadata } from 'next';
+import { redirect } from 'next/navigation';
+import { createClient } from '@/lib/supabase/server';
+import { syncTenantEmailVerification } from '@/lib/activation/gate';
+import { DashboardShell } from './dashboard-shell';
 
-// Server layout whose only job is to declare "do not index" metadata
-// for the authed app. robots.ts already disallows these paths at the
-// crawler-level and middleware redirects unauthenticated visitors, so
-// this is belt-and-suspenders — but SEO-critical if a URL ever leaks
-// via a link shared externally.
+// Server layout: declares "do not index" AND enforces mandatory Email
+// Verification + Verified Payment Activation Gate for every tenant dashboard page!
+// Existing active/trialing tenants were backfilled to `account_activation_status = 'active'`
+// in migration 087 so zero existing users are locked out.
 export const metadata: Metadata = {
   robots: {
     index: false,
@@ -19,10 +21,22 @@ export const metadata: Metadata = {
   },
 };
 
-export default function DashboardLayout({
+export default async function DashboardLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  if (user && process.env.NEXT_PUBLIC_SUPABASE_URL && !process.env.NEXT_PUBLIC_SUPABASE_URL.includes('placeholder.supabase.co')) {
+    const snapshot = await syncTenantEmailVerification(user.id, Boolean(user.email_confirmed_at)).catch(() => null);
+    if (snapshot && !snapshot.canAccessDashboard) {
+      redirect('/onboarding/activate');
+    }
+  }
+
   return <DashboardShell>{children}</DashboardShell>;
 }

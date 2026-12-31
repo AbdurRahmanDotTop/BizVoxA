@@ -8,17 +8,21 @@ import { PayPalAdapter } from './paypal';
 import { maskAccountNumber } from './offline-methods';
 import { ALL_PAYMENT_PROVIDERS, GATEWAY_REGISTRY } from './registry';
 
-describe('All 7 Payment Gateways Registry & Adapters', () => {
-  it('registers all 7 requested providers with accurate offline/online flags', () => {
+describe('All 9 Payment Gateways Registry & Adapters', () => {
+  it('registers all 9 requested providers with accurate offline/online flags', () => {
     expect(ALL_PAYMENT_PROVIDERS).toEqual([
       'razorpay',
       'cashfree',
       'payu',
+      'payglocal',
       'stripe',
       'paypal',
+      'upi_qr',
       'bank_transfer',
       'cash',
     ]);
+    expect(GATEWAY_REGISTRY.upi_qr.isOffline).toBe(true);
+    expect(GATEWAY_REGISTRY.payglocal.requiresWebhook).toBe(true);
     expect(GATEWAY_REGISTRY.bank_transfer.isOffline).toBe(true);
     expect(GATEWAY_REGISTRY.cash.isOffline).toBe(true);
     expect(GATEWAY_REGISTRY.stripe.requiresWebhook).toBe(true);

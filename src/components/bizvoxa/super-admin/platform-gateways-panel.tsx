@@ -40,6 +40,8 @@ interface PlatformIntentRow {
   amount_paid_minor: number;
   currency: string;
   status: string;
+  payment_proof_path?: string | null;
+  is_activation_payment?: boolean;
   offline_reference_note: string | null;
   created_at: string;
 }
@@ -96,6 +98,8 @@ export function PlatformGatewaysPanel() {
   const [keySecret, setKeySecret] = useState('');
   const [webhookSecret, setWebhookSecret] = useState('');
   const [bankInstructions, setBankInstructions] = useState('');
+  const [qrStoragePath, setQrStoragePath] = useState('');
+  const [uploadingQr, setUploadingQr] = useState(false);
   const [isDefault, setIsDefault] = useState(false);
 
   // Create platform invoice/charge state
@@ -179,9 +183,34 @@ export function PlatformGatewaysPanel() {
 
   const spec = GATEWAY_REGISTRY[provider];
 
+  async function handleQrUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingQr(true);
+    setFeedback(null);
+    const fd = new FormData();
+    fd.append('purpose', 'platform_qr');
+    fd.append('file', file);
+    const res = await fetch('/api/payments/media', { method: 'POST', body: fd });
+    const body = (await res.json().catch(() => ({}))) as { error?: string; path?: string };
+    setUploadingQr(false);
+    if (!res.ok || !body.path) { setFeedback(body.error ?? 'QR upload failed.'); return; }
+    setQrStoragePath(body.path);
+    setFeedback('UPI QR image uploaded securely (PNG/JPEG/WebP verified).');
+  }
+
   async function handleSaveGateway(e: React.FormEvent) {
     e.preventDefault();
     setFeedback(null);
+    const publicConfig: Record<string, unknown> = {};
+    if (provider === 'upi_qr') {
+      publicConfig.vpa = keyId.trim();
+      publicConfig.payeeName = keySecret.trim() || 'BizVoxa';
+      if (qrStoragePath) publicConfig.qrStoragePath = qrStoragePath;
+      if (bankInstructions) publicConfig.instructions = bankInstructions;
+    } else if (spec.isOffline && bankInstructions) {
+      publicConfig.instructions = bankInstructions;
+    }
     const res = await fetch('/api/admin/platform-gateways', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -192,7 +221,7 @@ export function PlatformGatewaysPanel() {
         keyId,
         keySecret,
         webhookSecret,
-        publicConfig: spec.isOffline && bankInstructions ? { instructions: bankInstructions } : {},
+        publicConfig,
         isDefault,
       }),
     });
@@ -201,7 +230,7 @@ export function PlatformGatewaysPanel() {
       setFeedback(body.error ?? 'Could not save platform gateway.');
       return;
     }
-    setLabel(''); setKeyId(''); setKeySecret(''); setWebhookSecret(''); setBankInstructions(''); setIsDefault(false);
+    setLabel(''); setKeyId(''); setKeySecret(''); setWebhookSecret(''); setBankInstructions(''); setQrStoragePath(''); setIsDefault(false);
     setFeedback(`Platform gateway "${spec.name}" saved with AES-256-GCM encryption.`);
     await load();
   }
@@ -359,7 +388,7 @@ export function PlatformGatewaysPanel() {
       <form onSubmit={(e) => void handleSaveGateway(e)} className="grid gap-3 rounded-xl border border-border bg-card p-5 md:grid-cols-2 lg:grid-cols-3">
         <h3 className="md:col-span-2 lg:col-span-3 flex items-center gap-1.5 text-sm font-bold">
           <Plus className="h-4 w-4 text-[#006B5C]" aria-hidden="true" />
-          Configure Platform Payment Gateway (All 7 Supported Providers)
+          Configure Platform Payment Gateway (All 9 Supported Providers incl. PayGlocal &amp; UPI/QR)
         </h3>
         <label className="text-xs font-medium">
           Provider
@@ -437,6 +466,17 @@ export function PlatformGatewaysPanel() {
             className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-xs"
           />
         </label>
+
+        {provider === 'upi_qr' && (
+          <label className="md:col-span-2 lg:col-span-3 text-xs font-medium">
+            Upload Platform UPI QR Code Image (PNG/JPEG/WebP, max 5 MB — no SVG)
+            <div className="mt-1 flex items-center gap-3">
+              <input type="file" accept="image/png,image/jpeg,image/webp" onChange={(e) => void handleQrUpload(e)} className="text-xs" />
+              {uploadingQr && <span className="text-xs text-muted-foreground">Uploading...</span>}
+              {qrStoragePath && <span className="font-mono text-xs text-[#006B5C]">QR uploaded ✓</span>}
+            </div>
+          </label>
+        )}
 
         {spec.isOffline && (
           <label className="md:col-span-2 lg:col-span-3 text-xs font-medium">
@@ -640,7 +680,24 @@ export function PlatformGatewaysPanel() {
                     <p className="font-semibold">{i.tenantName}</p>
                     <p className="text-[11px] text-muted-foreground">{formatDateTime(i.created_at)}</p>
                   </td>
-                  <td className="px-4 py-2.5 font-mono">{i.provider} · {i.purpose}</td>
+      <td className="px-4 py-2.5"><p className="font-mono">{i.provider} · {i.purpose}{i.is_activation_payment ? ' · ACTIVATION' : ''}</p>
+                    {i.offline_reference_note && <p className="text-[11px] text-muted-foreground">Ref: {i.offline_reference_note}</p>}
+                    {i.payment_proof_path && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const r = await fetch(`/api/payments/media?path=${encodeURIComponent(i.payment_proof_path!)}`);
+                          if (r.ok) {
+                            const { signedUrl } = (await r.json()) as { signedUrl: string };
+                            window.open(signedUrl, '_blank', 'noopener,noreferrer');
+                          }
+                        }}
+                        className="mt-0.5 text-[11px] font-semibold text-[#006B5C] underline"
+                      >
+                        View proof screenshot
+                      </button>
+                    )}
+                  </td>
                   <td className="px-4 py-2.5 font-mono">{i.currency} {(i.amount_minor / 100).toFixed(2)}</td>
                   <td className="px-4 py-2.5"><StatusPill status={i.status} /></td>
                   <td className="px-4 py-2.5">

@@ -12,6 +12,8 @@ export type PaymentProvider =
   | 'payu'
   | 'stripe'
   | 'paypal'
+  | 'payglocal'
+  | 'upi_qr'
   | 'bank_transfer'
   | 'cash';
 

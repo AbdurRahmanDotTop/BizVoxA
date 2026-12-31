@@ -129,6 +129,8 @@ export function PaymentsConsole() {
   const [gwKeySecret, setGwKeySecret] = useState('');
   const [gwWebhookSecret, setGwWebhookSecret] = useState('');
   const [gwInstructions, setGwInstructions] = useState('');
+  const [gwQrPath, setGwQrPath] = useState('');
+  const [uploadingTenantQr, setUploadingTenantQr] = useState(false);
 
   // Customer plan form
   const [cpCode, setCpCode] = useState('');
@@ -231,9 +233,34 @@ export function PaymentsConsole() {
     await loadAll();
   }
 
+  async function handleTenantQrUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingTenantQr(true);
+    setFeedback(null);
+    const fd = new FormData();
+    fd.append('purpose', 'tenant_qr');
+    fd.append('file', file);
+    const res = await fetch('/api/payments/media', { method: 'POST', body: fd });
+    const body = (await res.json().catch(() => ({}))) as { error?: string; path?: string };
+    setUploadingTenantQr(false);
+    if (!res.ok || !body.path) { setFeedback(body.error ?? 'QR upload failed.'); return; }
+    setGwQrPath(body.path);
+    setFeedback('Tenant UPI QR image uploaded securely.');
+  }
+
   async function handleSaveGateway(e: React.FormEvent) {
     e.preventDefault();
     setFeedback(null);
+    const publicConfig: Record<string, unknown> = {};
+    if (gwProvider === 'upi_qr') {
+      publicConfig.vpa = gwKeyId.trim();
+      publicConfig.payeeName = gwKeySecret.trim();
+      if (gwQrPath) publicConfig.qrStoragePath = gwQrPath;
+      if (gwInstructions) publicConfig.instructions = gwInstructions;
+    } else if (gwSpec.isOffline && gwInstructions) {
+      publicConfig.instructions = gwInstructions;
+    }
     const res = await fetch('/api/v1/payments/connections', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -244,12 +271,12 @@ export function PaymentsConsole() {
         keyId: gwKeyId,
         keySecret: gwKeySecret,
         webhookSecret: gwWebhookSecret,
-        publicConfig: gwSpec.isOffline && gwInstructions ? { instructions: gwInstructions } : {},
+        publicConfig,
       }),
     });
     const body = (await res.json().catch(() => ({}))) as { error?: string };
     if (!res.ok) { setFeedback(body.error ?? 'Could not save gateway.'); return; }
-    setGwLabel(''); setGwKeyId(''); setGwKeySecret(''); setGwWebhookSecret(''); setGwInstructions('');
+    setGwLabel(''); setGwKeyId(''); setGwKeySecret(''); setGwWebhookSecret(''); setGwInstructions(''); setGwQrPath('');
     setFeedback(`Workspace gateway "${gwSpec.name}" encrypted & saved (tenant-isolated).`);
     await loadAll();
   }
@@ -394,7 +421,7 @@ export function PaymentsConsole() {
       <nav aria-label="Payments sections" className="flex flex-wrap gap-1.5 border-b border-border pb-3">
         {[
           { key: 'overview' as PayTab, label: `Intents & Links (${intents.length})`, icon: CreditCard },
-          { key: 'gateways' as PayTab, label: `My Gateways (${gateways.length}/7)`, icon: Landmark },
+          { key: 'gateways' as PayTab, label: `My Gateways (${gateways.length}/9)`, icon: Landmark },
           { key: 'customer-plans' as PayTab, label: `My Customer Plans (${customerPlans.length})`, icon: Layers },
           { key: 'offline-refunds' as PayTab, label: `Offline & Refunds (${offlineClaims.length}/${refunds.length})`, icon: Undo2 },
           { key: 'invoices' as PayTab, label: `GST Invoices (${invoices.length})`, icon: FileText },
@@ -528,6 +555,16 @@ export function PaymentsConsole() {
             <label className="text-xs font-medium">{gwSpec.credentialLabels.webhookSecretLabel}
               <input type="password" value={gwWebhookSecret} onChange={(e) => setGwWebhookSecret(e.target.value)} autoComplete="new-password" className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-xs" />
             </label>
+            {gwProvider === 'upi_qr' && (
+              <label className="md:col-span-2 lg:col-span-3 text-xs font-medium">
+                Upload Your UPI QR Code Image (PNG/JPEG/WebP, max 5 MB)
+                <div className="mt-1 flex items-center gap-3">
+                  <input type="file" accept="image/png,image/jpeg,image/webp" onChange={(e) => void handleTenantQrUpload(e)} className="text-xs" />
+                  {uploadingTenantQr && <span className="text-xs text-muted-foreground">Uploading...</span>}
+                  {gwQrPath && <span className="font-mono text-xs text-[#006B5C]">QR uploaded ✓</span>}
+                </div>
+              </label>
+            )}
             {gwSpec.isOffline && (
               <label className="md:col-span-2 lg:col-span-3 text-xs font-medium">Customer Instructions
                 <input value={gwInstructions} onChange={(e) => setGwInstructions(e.target.value)} placeholder="Displayed to customers (never put secrets here)" className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 text-xs" />

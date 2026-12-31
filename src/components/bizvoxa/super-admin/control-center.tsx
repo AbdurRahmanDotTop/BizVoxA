@@ -27,6 +27,7 @@ import { UsersPanel } from './users-panel';
 import { FlagsCmsPanel, PlansPanel, SettingsPanel } from './plans-flags-settings-panels';
 import { PlatformGatewaysPanel } from './platform-gateways-panel';
 import { BrandingCurrenciesPanel } from './branding-currencies-panel';
+import { EntitlementsPanel } from './entitlements-panel';
 import { AuditLogsPanel, IntegrationsPanel, SupportInquiriesPanel } from './ops-integrations-audit-panels';
 import { BackupsPanel } from './backups-panel';
 import { formatBytes, formatDateTime } from './types';
@@ -38,6 +39,7 @@ type TabKey =
   | 'plans'
   | 'platform-gateways'
   | 'branding-currencies'
+  | 'entitlements'
   | 'flags'
   | 'settings'
   | 'integrations'
@@ -73,6 +75,7 @@ const NAV_ITEMS: ReadonlyArray<{ key: TabKey; label: string; icon: typeof Layout
   { key: 'plans', label: 'Plans & Billing', icon: CreditCard },
   { key: 'platform-gateways', label: 'Platform Gateways & Revenue', icon: Landmark },
   { key: 'branding-currencies', label: 'Branding & Currencies', icon: Coins },
+  { key: 'entitlements', label: 'Features & Entitlements', icon: ShieldCheck },
   { key: 'flags', label: 'Modules, Flags & CMS', icon: Flag },
   { key: 'settings', label: 'Platform Settings', icon: Settings },
   { key: 'integrations', label: 'Integrations', icon: Plug },
@@ -252,6 +255,7 @@ export function SuperAdminControlCenter({ operatorEmail }: { operatorEmail?: str
           {tab === 'plans' && <PlansPanel />}
           {tab === 'platform-gateways' && <PlatformGatewaysPanel />}
           {tab === 'branding-currencies' && <BrandingCurrenciesPanel />}
+          {tab === 'entitlements' && <EntitlementsPanel />}
           {tab === 'flags' && <FlagsCmsPanel />}
           {tab === 'settings' && <SettingsPanel />}
           {tab === 'integrations' && <IntegrationsPanel />}

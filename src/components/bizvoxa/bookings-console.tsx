@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { CalendarDays, CheckCircle2, Layers, RefreshCw, Users } from 'lucide-react';
+import { CalendarDays, CheckCircle2, Clock, Layers, MessageSquareText, RefreshCw, Trash2, Users } from 'lucide-react';
 import { BookingQrPreview } from '@/components/bizvoxa/booking-qr-preview';
 import { StatusBadge } from '@/components/bizvoxa/status-badge';
 import { useGlobalConfig } from '@/components/bizvoxa/global-config-provider';
@@ -36,13 +36,38 @@ interface BookingRow {
   currency: string;
 }
 
+interface ScheduleRuleRow {
+  id: string;
+  weekday: number;
+  start_hhmm: string;
+  end_hhmm: string;
+  slot_interval_minutes: number;
+}
+
+interface HolidayRow {
+  id: string;
+  blocked_range: string;
+  reason: string | null;
+}
+
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
 export function BookingsConsole() {
   const { currencies, defaultCurrency, selectedCurrency, formatMinor } = useGlobalConfig();
   const [services, setServices] = useState<ServiceRow[]>([]);
   const [resources, setResources] = useState<ResourceRow[]>([]);
   const [bookings, setBookings] = useState<BookingRow[]>([]);
+  const [rules, setRules] = useState<ScheduleRuleRow[]>([]);
+  const [holidays, setHolidays] = useState<HolidayRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [feedback, setFeedback] = useState<string | null>(null);
+
+  const [ruleWeekday, setRuleWeekday] = useState('1');
+  const [ruleStart, setRuleStart] = useState('10:00');
+  const [ruleEnd, setRuleEnd] = useState('18:00');
+  const [ruleInterval, setRuleInterval] = useState('60');
+  const [holidayDate, setHolidayDate] = useState('');
+  const [holidayReason, setHolidayReason] = useState('Holiday / Unavailable');
 
   const [serviceName, setServiceName] = useState('');
   const [servicePriceInr, setServicePriceInr] = useState('500');
@@ -77,14 +102,20 @@ export function BookingsConsole() {
     setLoading(true);
     setFeedback(null);
     try {
-      const [sRes, rRes, bRes] = await Promise.all([
+      const [sRes, rRes, bRes, schRes] = await Promise.all([
         fetch('/api/v1/services'),
         fetch('/api/v1/resources'),
         fetch('/api/v1/bookings'),
+        fetch('/api/v1/booking-schedules'),
       ]);
       if (sRes.ok) setServices(((await sRes.json()) as { data?: ServiceRow[] }).data ?? []);
       if (rRes.ok) setResources(((await rRes.json()) as { data?: ResourceRow[] }).data ?? []);
       if (bRes.ok) setBookings(((await bRes.json()) as { data?: BookingRow[] }).data ?? []);
+      if (schRes.ok) {
+        const sch = (await schRes.json()) as { rules?: ScheduleRuleRow[]; holidays?: HolidayRow[] };
+        setRules(sch.rules ?? []);
+        setHolidays(sch.holidays ?? []);
+      }
       if (!sRes.ok && !rRes.ok && !bRes.ok) {
         setFeedback('Live booking tables are awaiting migration 080 on your connected Supabase project.');
       }
@@ -99,15 +130,21 @@ export function BookingsConsole() {
     let cancelled = false;
     async function init() {
       try {
-        const [sRes, rRes, bRes] = await Promise.all([
+        const [sRes, rRes, bRes, schRes] = await Promise.all([
           fetch('/api/v1/services'),
           fetch('/api/v1/resources'),
           fetch('/api/v1/bookings'),
+          fetch('/api/v1/booking-schedules'),
         ]);
         if (cancelled) return;
         if (sRes.ok) setServices(((await sRes.json()) as { data?: ServiceRow[] }).data ?? []);
         if (rRes.ok) setResources(((await rRes.json()) as { data?: ResourceRow[] }).data ?? []);
         if (bRes.ok) setBookings(((await bRes.json()) as { data?: BookingRow[] }).data ?? []);
+        if (schRes.ok) {
+          const sch = (await schRes.json()) as { rules?: ScheduleRuleRow[]; holidays?: HolidayRow[] };
+          setRules(sch.rules ?? []);
+          setHolidays(sch.holidays ?? []);
+        }
         if (!sRes.ok && !rRes.ok && !bRes.ok) {
           setFeedback('Live booking tables are awaiting migration 080 on your connected Supabase project.');
         }
@@ -167,6 +204,26 @@ export function BookingsConsole() {
     setResourceName('');
     setFeedback('Resource created.');
     await loadAll();
+  }
+
+  async function handleAddRule(e: React.FormEvent) {
+    e.preventDefault();
+    const res = await fetch('/api/v1/booking-schedules', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ kind: 'rule', weekday: Number(ruleWeekday), startHhmm: ruleStart, endHhmm: ruleEnd, slotIntervalMinutes: Number(ruleInterval) }),
+    });
+    if (res.ok) { setFeedback('Working hours rule saved.'); await loadAll(); }
+  }
+
+  async function handleAddHoliday(e: React.FormEvent) {
+    e.preventDefault();
+    const res = await fetch('/api/v1/booking-schedules', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ kind: 'holiday', dateIso: holidayDate, reason: holidayReason }),
+    });
+    if (res.ok) { setHolidayDate(''); setFeedback('Holiday date blocked.'); await loadAll(); }
   }
 
   async function handleTransition(id: string, toStatus: string) {
@@ -233,6 +290,14 @@ export function BookingsConsole() {
           {feedback}
         </div>
       )}
+
+      <div className="flex items-start gap-3 rounded-xl border border-[#006B5C]/25 bg-[#E6F4EE]/60 p-4 text-xs text-[#00382E] dark:bg-[#009F88]/10 dark:text-[#A7F3D0]">
+        <MessageSquareText className="mt-0.5 h-4 w-4 shrink-0 text-[#006B5C]" aria-hidden="true" />
+        <p>
+          <strong>7-Step WhatsApp Chat Booking Active:</strong> Customers simply send <code className="font-mono font-bold">BOOK</code>, <code className="font-mono font-bold">APPOINTMENT</code>, or <code className="font-mono font-bold">MEETING</code> on WhatsApp.
+          The bot guides them interactively through <strong>Name → Mobile → Service &amp; Live Price → Available Date → Time Slot → Real-Time Seat → Instant Confirmation</strong> with zero website redirect required!
+        </p>
+      </div>
 
       <div className="grid gap-6 lg:grid-cols-2">
         <section className="rounded-xl border border-border bg-card p-5">
@@ -323,9 +388,14 @@ export function BookingsConsole() {
                       {s.duration_minutes} mins · {s.payment_mode}
                     </p>
                   </div>
-                  <span className="font-mono text-xs text-foreground">
-                    {formatMinor(s.price_minor, s.currency)}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-xs text-foreground">
+                      {formatMinor(s.price_minor, s.currency)}
+                    </span>
+                    <button type="button" aria-label={`Delete service ${s.name}`} onClick={() => void fetch(`/api/v1/services/${s.id}`, { method: 'DELETE' }).then(() => loadAll())} className="rounded border border-border p-1 text-[#BA1A1A] hover:bg-muted">
+                      <Trash2 className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                  </div>
                 </li>
               ))
             )}
@@ -390,9 +460,14 @@ export function BookingsConsole() {
               resources.map((r) => (
                 <li key={r.id} className="flex items-center justify-between py-2.5">
                   <span className="font-medium text-foreground">{r.name}</span>
-                  <span className="font-mono text-xs text-muted-foreground">
-                    {r.kind} · cap {r.capacity}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-xs text-muted-foreground">
+                      {r.kind} · cap {r.capacity}
+                    </span>
+                    <button type="button" aria-label={`Delete resource ${r.name}`} onClick={() => void fetch(`/api/v1/resources/${r.id}`, { method: 'DELETE' }).then(() => loadAll())} className="rounded border border-border p-1 text-[#BA1A1A] hover:bg-muted">
+                      <Trash2 className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                  </div>
                 </li>
               ))
             )}
@@ -465,6 +540,52 @@ export function BookingsConsole() {
           </table>
         </div>
       </section>
+
+      <div className="grid gap-6 lg:grid-cols-2">
+        <section className="rounded-xl border border-border bg-card p-5">
+          <div className="flex items-center gap-2">
+            <Clock className="h-4 w-4 text-[#006B5C]" aria-hidden="true" />
+            <h2 className="text-base font-semibold text-foreground">Working Days &amp; Hours ({rules.length})</h2>
+          </div>
+          <form onSubmit={(e) => void handleAddRule(e)} className="mt-3 grid gap-2 sm:grid-cols-4">
+            <select aria-label="Working weekday" value={ruleWeekday} onChange={(e) => setRuleWeekday(e.target.value)} className="rounded-md border border-border bg-background px-2.5 py-1.5 text-xs">
+              {WEEKDAYS.map((d, idx) => <option key={d} value={idx}>{d}</option>)}
+            </select>
+            <input type="time" aria-label="Start time" value={ruleStart} onChange={(e) => setRuleStart(e.target.value)} className="rounded-md border border-border bg-background px-2.5 py-1.5 text-xs" />
+            <input type="time" aria-label="End time" value={ruleEnd} onChange={(e) => setRuleEnd(e.target.value)} className="rounded-md border border-border bg-background px-2.5 py-1.5 text-xs" />
+            <input type="number" min={15} max={240} aria-label="Slot interval minutes" value={ruleInterval} onChange={(e) => setRuleInterval(e.target.value)} placeholder="mins" className="rounded-md border border-border bg-background px-2.5 py-1.5 text-xs" />
+            <button type="submit" className="sm:col-span-4 rounded-md bg-[#006B5C] px-3 py-1.5 text-xs font-semibold text-white">Add Working Window</button>
+          </form>
+          <ul className="mt-3 divide-y divide-border text-xs">
+            {rules.length === 0 ? <li className="py-2 text-muted-foreground">Default fallback Mon–Sat 10:00–18:00 IST until custom rules added.</li> : rules.map((r) => (
+              <li key={r.id} className="flex items-center justify-between py-2">
+                <span><strong>{WEEKDAYS[r.weekday]}</strong> · {r.start_hhmm} – {r.end_hhmm} (step {r.slot_interval_minutes}m)</span>
+                <button type="button" aria-label="Delete rule" onClick={() => void fetch(`/api/v1/booking-schedules?kind=rule&id=${r.id}`, { method: 'DELETE' }).then(() => loadAll())} className="rounded border border-border p-1 text-[#BA1A1A]"><Trash2 className="h-3 w-3" aria-hidden="true" /></button>
+              </li>
+            ))}
+          </ul>
+        </section>
+
+        <section className="rounded-xl border border-border bg-card p-5">
+          <div className="flex items-center gap-2">
+            <CalendarDays className="h-4 w-4 text-[#006B5C]" aria-hidden="true" />
+            <h2 className="text-base font-semibold text-foreground">Holidays &amp; Blocked Dates ({holidays.length})</h2>
+          </div>
+          <form onSubmit={(e) => void handleAddHoliday(e)} className="mt-3 grid gap-2 sm:grid-cols-3">
+            <input required type="date" aria-label="Holiday date" value={holidayDate} onChange={(e) => setHolidayDate(e.target.value)} className="rounded-md border border-border bg-background px-2.5 py-1.5 text-xs" />
+            <input value={holidayReason} onChange={(e) => setHolidayReason(e.target.value)} placeholder="Reason" aria-label="Holiday reason" className="rounded-md border border-border bg-background px-2.5 py-1.5 text-xs sm:col-span-2" />
+            <button type="submit" className="sm:col-span-3 rounded-md bg-[#101828] px-3 py-1.5 text-xs font-semibold text-white">Block Date</button>
+          </form>
+          <ul className="mt-3 divide-y divide-border text-xs">
+            {holidays.length === 0 ? <li className="py-2 text-muted-foreground">No holidays/blocked dates configured.</li> : holidays.map((h) => (
+              <li key={h.id} className="flex items-center justify-between py-2">
+                <span><strong className="font-mono">{h.blocked_range.slice(1, 12)}</strong> · {h.reason}</span>
+                <button type="button" aria-label="Remove holiday" onClick={() => void fetch(`/api/v1/booking-schedules?kind=holiday&id=${h.id}`, { method: 'DELETE' }).then(() => loadAll())} className="rounded border border-border p-1 text-[#BA1A1A]"><Trash2 className="h-3 w-3" aria-hidden="true" /></button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      </div>
 
       <BookingQrPreview />
 

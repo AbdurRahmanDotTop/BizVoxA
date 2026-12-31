@@ -3,6 +3,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
 import { verifyCashfreeSignature, verifyHmacHexSignature } from '@/lib/payments/adapter';
 import { verifyStripeWebhookSignature } from '@/lib/payments/stripe';
+import { verifyPayGlocalDigest } from '@/lib/payments/payglocal';
 import { emitLog } from '@/lib/observability/redact-logger';
 import { createServiceClient } from '@/lib/supabase/service';
 import { decrypt } from '@/lib/whatsapp/encryption';
@@ -10,8 +11,8 @@ import { decrypt } from '@/lib/whatsapp/encryption';
 /**
  * Tenant-scoped payment gateway webhook ingress (PRD-P8 §P8.3, Master PRD v2).
  * Strictly isolated from Platform webhooks (`/api/webhooks/platform-payments/*`).
- * Rejects offline methods (`bank_transfer`, `cash`), reads exact raw bytes BEFORE
- * JSON parsing, verifies signature against tenant-owned encrypted webhook secret,
+ * Rejects manual methods (`upi_qr`, `bank_transfer`, `cash`), reads exact raw bytes
+ * BEFORE JSON parsing, verifies signature against tenant-owned encrypted webhook secret,
  * and records redacted dedup events when DB is live.
  */
 export async function POST(
@@ -19,10 +20,10 @@ export async function POST(
   context: { params: Promise<{ provider: string; connectionId: string }> }
 ) {
   const { provider, connectionId } = await context.params;
-  if (provider === 'bank_transfer' || provider === 'cash') {
-    return NextResponse.json({ error: 'Offline payment methods do not accept automated webhooks.' }, { status: 400 });
+  if (provider === 'bank_transfer' || provider === 'cash' || provider === 'upi_qr') {
+    return NextResponse.json({ error: 'Manual payment methods do not accept automated webhooks.' }, { status: 400 });
   }
-  if (!['razorpay', 'cashfree', 'payu', 'stripe', 'paypal'].includes(provider)) {
+  if (!['razorpay', 'cashfree', 'payu', 'payglocal', 'stripe', 'paypal'].includes(provider)) {
     return NextResponse.json({ error: 'Unsupported provider' }, { status: 404 });
   }
 
@@ -80,6 +81,9 @@ export async function POST(
   } else if (provider === 'stripe') {
     const sig = request.headers.get('stripe-signature') ?? '';
     valid = verifyStripeWebhookSignature(rawBody, sig, webhookSecret);
+  } else if (provider === 'payglocal') {
+    const sig = request.headers.get('x-gl-digest') ?? '';
+    valid = verifyPayGlocalDigest(rawBody, sig, webhookSecret);
   } else {
     const sig = request.headers.get(`x-${provider}-signature`) ?? '';
     valid = verifyHmacHexSignature(rawBody, sig, webhookSecret);
