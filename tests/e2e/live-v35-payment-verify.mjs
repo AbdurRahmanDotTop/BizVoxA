@@ -173,9 +173,20 @@ try {
     await safe(() => admin.from('tenant_memberships').delete().eq('tenant_id', tenTenantId));
     await safe(() => admin.from('tenants').delete().eq('id', tenTenantId));
   }
-  if (tenUserId) await safe(() => admin.auth.admin.deleteUser(tenUserId));
+  const safeDeleteUser = async (uid) => {
+    const { data: accts } = await admin.from('accounts').select('id').eq('owner_user_id', uid);
+    for (const a of accts ?? []) {
+      await admin.from('tenants').update({ legacy_account_id: null }).eq('legacy_account_id', a.id);
+      await admin.from('profiles').delete().eq('user_id', uid);
+      await admin.from('accounts').delete().eq('id', a.id);
+    }
+    await admin.from('profiles').delete().eq('user_id', uid);
+    const { error } = await admin.auth.admin.deleteUser(uid);
+    if (error) console.error('CLEANUP DELETE USER FAILED:', uid, error.message);
+  };
+  if (tenUserId) await safe(() => safeDeleteUser(tenUserId));
   if (saUserId) {
     await safe(() => admin.from('platform_role_assignments').delete().eq('user_id', saUserId));
-    await safe(() => admin.auth.admin.deleteUser(saUserId));
+    await safe(() => safeDeleteUser(saUserId));
   }
 }

@@ -50,22 +50,58 @@ export async function GET(
       return NextResponse.json({ error: 'Invalid user id' }, { status: 400 });
     }
     const admin = createServiceClient();
-    const [{ data: uData, error }, { data: roles }, { data: mems }, { data: profile }] = await Promise.all([
+    const [{ data: uData, error }, { data: roles }, { data: mems }, { data: profile }, { count: auditCount }, { data: lastAudit }] = await Promise.all([
       admin.auth.admin.getUserById(id),
-      admin.from('platform_role_assignments').select('role').eq('user_id', id),
+      admin.from('platform_role_assignments').select('role, created_at').eq('user_id', id),
       admin.from('tenant_memberships').select('id, tenant_id, role, is_active, created_at').eq('user_id', id),
-      admin.from('profiles').select('full_name, email, account_id, account_role').eq('user_id', id).maybeSingle(),
+      admin.from('profiles').select('full_name, email, account_id, account_role, created_at').eq('user_id', id).maybeSingle(),
+      admin.from('audit_logs').select('id', { count: 'exact', head: true }).or(`target_id.eq.${id},actor_user_id.eq.${id}`),
+      admin.from('audit_logs').select('action, created_at').or(`target_id.eq.${id},actor_user_id.eq.${id}`).order('created_at', { ascending: false }).limit(1),
     ]);
     if (error || !uData?.user) return NextResponse.json({ error: 'User not found' }, { status: 404 });
+
+    const tenantIds = Array.from(new Set((mems ?? []).map((m) => m.tenant_id)));
+    const { data: tenantRows } = tenantIds.length
+      ? await admin.from('tenants').select('id, name, slug, status').in('id', tenantIds)
+      : { data: [] };
+    const tenantMap = new Map((tenantRows ?? []).map((t) => [t.id, t]));
+
+    const user = uData.user;
+    const bannedUntil = (user as unknown as { banned_until?: string | null }).banned_until ?? null;
     return NextResponse.json({
       data: {
-        id: uData.user.id,
-        email: uData.user.email,
-        fullName: (uData.user.user_metadata?.full_name as string | undefined) ?? profile?.full_name ?? '',
-        emailConfirmed: Boolean(uData.user.email_confirmed_at),
+        id: user.id,
+        email: user.email ?? '',
+        fullName: (user.user_metadata?.full_name as string | undefined) ?? profile?.full_name ?? '',
+        phone: user.phone || null,
+        emailConfirmed: Boolean(user.email_confirmed_at),
+        emailConfirmedAt: user.email_confirmed_at ?? null,
+        isBanned: Boolean(bannedUntil && Date.parse(bannedUntil) > Date.now()),
+        bannedUntil,
+        createdAt: user.created_at,
+        updatedAt: user.updated_at ?? null,
+        lastSignInAt: user.last_sign_in_at ?? null,
         platformRoles: (roles ?? []).map((r) => r.role),
-        memberships: mems ?? [],
+        platformRoleDetails: roles ?? [],
+        memberships: (mems ?? []).map((m) => {
+          const t = tenantMap.get(m.tenant_id);
+          return {
+            id: m.id,
+            tenantId: m.tenant_id,
+            tenantName: t?.name ?? m.tenant_id,
+            tenantSlug: t?.slug ?? '',
+            tenantStatus: t?.status ?? 'unknown',
+            role: m.role,
+            isActive: m.is_active,
+            createdAt: m.created_at,
+          };
+        }),
         profile,
+        auditSummary: {
+          totalEvents: auditCount ?? 0,
+          lastAction: lastAudit?.[0]?.action ?? null,
+          lastAt: lastAudit?.[0]?.created_at ?? null,
+        },
       },
     });
   } catch (err) {
