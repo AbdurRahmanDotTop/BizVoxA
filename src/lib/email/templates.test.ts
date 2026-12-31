@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   ALL_LIFECYCLE_EVENTS,
+  applyTemplatePlaceholders,
   getSupabaseAuthEmailTemplates,
   renderLifecycleEmail,
+  renderLifecycleEmailWithOverride,
   sendLifecycleEmail,
 } from './templates';
 import { escapeEmailHtml, sanitizeEmailActionUrl } from './adapter';
@@ -74,6 +76,37 @@ describe('BizVoxa branded email templates', () => {
       expect(t.html).toContain('{{ .ConfirmationURL }}');
       expect(t.html.toLowerCase()).not.toContain('powered by supabase');
     }
+  });
+
+  it('applies placeholders safely and renders DB overrides with HTML escaping', () => {
+    const sub = applyTemplatePlaceholders(
+      'Welcome {{recipientName}} to {{companyName}} ({{planName}})',
+      { recipientName: 'Aarav', companyName: '<script>x</script>', planName: 'Business' },
+      { escapeHtml: true }
+    );
+    expect(sub).toBe('Welcome Aarav to &lt;script&gt;x&lt;/script&gt; (Business)');
+
+    const customized = renderLifecycleEmailWithOverride(
+      'email_verification',
+      { recipientName: 'Priya', companyName: 'Dental Co', planName: 'Growth', actionUrl: 'https://bizvoxa.top/auth/callback?next=%2Fonboarding%2Factivate' },
+      {
+        event_key: 'email_verification',
+        label: 'Custom Email Verification',
+        subject_template: 'Custom Verify {{companyName}} – BizVoxa',
+        heading_template: 'Hello {{recipientName}}',
+        body_html_template: 'Confirm <b>{{companyName}}</b> on {{planName}}.',
+        cta_label: 'Verify Now',
+        badge_text: 'Custom',
+        badge_tone: 'teal',
+        is_active: true,
+      },
+      'https://bizvoxa.top'
+    );
+    expect(customized.isCustomized).toBe(true);
+    expect(customized.subject).toBe('Custom Verify Dental Co – BizVoxa');
+    expect(customized.html).toContain('&lt;b&gt;Dental Co&lt;/b&gt;');
+    expect(customized.html).toContain('https://bizvoxa.top/auth/callback');
+    expect(customized.html).not.toContain('{{');
   });
 
   it('runs sendLifecycleEmail safely in dry-run when BREVO_API_KEY is unset', async () => {

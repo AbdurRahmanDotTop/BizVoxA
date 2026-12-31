@@ -13,6 +13,7 @@ import { GlobalConfigProvider } from '@/components/bizvoxa/global-config-provide
 import { getActiveTrackingTags } from '@/lib/tracking/tags';
 import { getGlobalBrandConfig } from '@/lib/branding/config';
 import { CURRENCY_COOKIE_NAME, getGlobalCurrencyConfig } from '@/lib/currency/global';
+import { resolveSiteOrigin } from '@/lib/config/site-url';
 import {
   DEFAULT_MODE,
   DEFAULT_THEME,
@@ -36,12 +37,10 @@ const geistMono = Geist_Mono({
   display: 'swap',
 });
 
-const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? 'https://bizvoxa.top';
-
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslations('Metadata');
   return {
-    metadataBase: new URL(SITE_URL),
+    metadataBase: new URL(resolveSiteOrigin()),
     title: {
       default: 'BizVoxa — WhatsApp Business Platform, CRM, AI, Booking & Payments',
       template: '%s — BizVoxa',

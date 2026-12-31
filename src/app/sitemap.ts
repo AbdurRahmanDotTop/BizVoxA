@@ -1,6 +1,5 @@
 import type { MetadataRoute } from 'next';
-
-const BASE = process.env.NEXT_PUBLIC_SITE_URL ?? 'https://bizvoxa.top';
+import { resolveSiteOrigin } from '@/lib/config/site-url';
 
 const PUBLIC_ROUTES = [
   '/',
@@ -32,8 +31,9 @@ const PUBLIC_ROUTES = [
 ];
 
 export default function sitemap(): MetadataRoute.Sitemap {
+  const base = resolveSiteOrigin();
   return PUBLIC_ROUTES.map((route) => ({
-    url: `${BASE}${route}`,
+    url: `${base}${route}`,
     changeFrequency: route === '/' || route === '/pricing' ? 'weekly' : 'monthly',
     priority: route === '/' ? 1 : route === '/pricing' ? 0.9 : 0.7,
   }));

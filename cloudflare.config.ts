@@ -22,6 +22,7 @@ export default defineConfig({
     },
     env: {
       ASSETS: bindings.assets(),
+      SITE_URL: bindings.text("https://bizvoxa.top"),
       NEXT_PUBLIC_SITE_URL: bindings.text("https://bizvoxa.top"),
       NEXT_PUBLIC_APP_LOCALE: bindings.text("en"),
       TRUSTED_CLIENT_IP_HEADER: bindings.text("cf-connecting-ip"),

@@ -1,8 +1,8 @@
 import type { MetadataRoute } from 'next';
-
-const BASE = process.env.NEXT_PUBLIC_SITE_URL ?? 'https://bizvoxa.top';
+import { resolveSiteOrigin } from '@/lib/config/site-url';
 
 export default function robots(): MetadataRoute.Robots {
+  const base = resolveSiteOrigin();
   return {
     rules: [
       {
@@ -29,6 +29,6 @@ export default function robots(): MetadataRoute.Robots {
         ],
       },
     ],
-    sitemap: `${BASE}/sitemap.xml`,
+    sitemap: `${base}/sitemap.xml`,
   };
 }

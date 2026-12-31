@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { createClient } from '@/lib/supabase/server';
 import { createServiceClient } from '@/lib/supabase/service';
 import { sendLifecycleEmail } from '@/lib/email/templates';
+import { buildAuthCallbackUrl, resolveSiteOrigin } from '@/lib/config/site-url';
 import { checkRateLimit, getClientIp, rateLimitResponse } from '@/lib/rate-limit';
 
 const RegisterTenantSchema = z.object({
@@ -16,33 +17,6 @@ const RegisterTenantSchema = z.object({
   password: z.string().min(8, 'Password must be at least 8 characters.').max(128),
   consentAccepted: z.boolean().refine((v) => v === true, 'You must accept the Privacy Policy and Terms.'),
 });
-
-function resolveSafeOrigin(request: NextRequest): string {
-  const configured = process.env.NEXT_PUBLIC_SITE_URL?.trim();
-  if (configured && /^https?:\/\//i.test(configured)) {
-    return configured.replace(/\/+$/, '');
-  }
-  const reqOrigin = request.nextUrl.origin.replace(/\/+$/, '');
-  const headerOrigin = request.headers.get('origin')?.trim();
-  if (!headerOrigin) return reqOrigin;
-  try {
-    const parsedOrigin = new URL(headerOrigin);
-    if (parsedOrigin.protocol !== 'https:' && parsedOrigin.protocol !== 'http:') return reqOrigin;
-    const allowedHosts = (process.env.ALLOWED_INVITE_HOSTS ?? '')
-      .split(',')
-      .map((h) => h.trim().toLowerCase())
-      .filter(Boolean);
-    if (
-      parsedOrigin.origin === reqOrigin ||
-      allowedHosts.includes(parsedOrigin.hostname.toLowerCase())
-    ) {
-      return parsedOrigin.origin;
-    }
-  } catch {
-    // ignore malformed Origin header
-  }
-  return reqOrigin;
-}
 
 function toSlug(companyName: string): string {
   const base = companyName
@@ -100,8 +74,8 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const origin = resolveSafeOrigin(request);
-  const redirectTo = `${origin}/auth/callback?next=${encodeURIComponent('/onboarding/activate')}`;
+  const origin = resolveSiteOrigin(request);
+  const redirectTo = buildAuthCallbackUrl('/onboarding/activate', request);
 
   const useBrevo = Boolean(process.env.BREVO_API_KEY);
   let userId: string | null = null;

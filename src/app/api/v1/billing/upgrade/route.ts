@@ -14,6 +14,7 @@ import {
 import type { PaymentProvider } from '@/lib/payments/adapter';
 import { getSuperAdminEmails } from '@/lib/activation/gate';
 import { sendLifecycleEmail } from '@/lib/email/templates';
+import { resolveSiteOrigin } from '@/lib/config/site-url';
 import { getTenantFeatureMatrix } from '@/lib/billing/feature-access';
 import { createClient } from '@/lib/supabase/server';
 
@@ -257,7 +258,7 @@ export async function POST(request: NextRequest) {
       }
 
       try {
-        const origin = request.nextUrl.origin;
+        const origin = resolveSiteOrigin(request);
         const session = await createRealCheckoutSession({
           conn: conn as DecryptedConnectionRow,
           referenceId: inv.invoice_number,

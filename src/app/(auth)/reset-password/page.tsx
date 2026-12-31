@@ -64,9 +64,9 @@ export default function ResetPasswordPage() {
       setError(t("passwordsMismatch"));
       return;
     }
-    // Same floor as /signup.
-    if (password.length < 6) {
-      setError(t("passwordTooShort"));
+    // Match signup / register-tenant minimum length.
+    if (password.length < 8) {
+      setError("Password must be at least 8 characters.");
       return;
     }
 

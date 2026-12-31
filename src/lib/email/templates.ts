@@ -14,6 +14,8 @@ import {
   renderBizVoxaEmailHtml,
   type SendEmailResult,
 } from './adapter';
+import { resolveSiteOrigin } from '@/lib/config/site-url';
+import { createServiceClient } from '@/lib/supabase/service';
 
 export type LifecycleEmailEvent =
   | 'email_verification'
@@ -65,12 +67,64 @@ export interface SupabaseAuthTemplateSpec {
   html: string;
 }
 
+export interface EmailTemplateOverride {
+  event_key: string;
+  label?: string;
+  subject_template: string;
+  heading_template: string;
+  body_html_template: string;
+  text_template?: string | null;
+  cta_label?: string | null;
+  badge_text?: string | null;
+  badge_tone?: 'teal' | 'amber' | 'red' | 'blue' | null;
+  secondary_note?: string | null;
+  is_active: boolean;
+}
+
+export const EMAIL_TEMPLATE_PLACEHOLDERS = [
+  'recipientName',
+  'companyName',
+  'planName',
+  'previousPlanName',
+  'billingInterval',
+  'amountLabel',
+  'currency',
+  'referenceId',
+  'paymentMethod',
+  'rejectionReason',
+  'expiryDate',
+  'userEmail',
+  'supportEmail',
+] as const;
+
+export function applyTemplatePlaceholders(
+  raw: string,
+  vars: EmailTemplateVars,
+  options?: { escapeHtml?: boolean }
+): string {
+  const map: Record<string, string> = {
+    recipientName: vars.recipientName?.trim() || 'there',
+    companyName: vars.companyName?.trim() || 'your BizVoxa workspace',
+    planName: vars.planName?.trim() || 'your selected plan',
+    previousPlanName: vars.previousPlanName?.trim() || 'your previous plan',
+    billingInterval: vars.billingInterval?.trim() || 'monthly',
+    amountLabel: vars.amountLabel?.trim() || '',
+    currency: vars.currency?.trim() || 'INR',
+    referenceId: vars.referenceId?.trim() || 'N/A',
+    paymentMethod: vars.paymentMethod?.trim() || '',
+    rejectionReason: vars.rejectionReason?.trim() || 'Could not be matched',
+    expiryDate: vars.expiryDate?.trim() || '',
+    userEmail: vars.userEmail?.trim() || '',
+    supportEmail: vars.supportEmail?.trim() || DEFAULT_EMAIL_FROM.email,
+  };
+  return raw.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_match, key: string) => {
+    const val = map[key] ?? '';
+    return options?.escapeHtml ? escapeEmailHtml(val) : val;
+  });
+}
+
 function getSiteOrigin(): string {
-  const configured = process.env.NEXT_PUBLIC_SITE_URL?.trim();
-  if (configured && /^https?:\/\//i.test(configured)) {
-    return configured.replace(/\/+$/, '');
-  }
-  return 'http://127.0.0.1:3000';
+  return resolveSiteOrigin();
 }
 
 function getBrandLogoUrl(siteOrigin: string): string | undefined {
@@ -565,21 +619,172 @@ export function getSupabaseAuthEmailTemplates(siteOriginOverride?: string): Supa
   ];
 }
 
+export function renderLifecycleEmailWithOverride(
+  event: LifecycleEmailEvent,
+  vars: EmailTemplateVars = {},
+  override?: EmailTemplateOverride | null,
+  siteOriginOverride?: string
+): RenderedEmailTemplate & { isCustomized: boolean } {
+  const base = renderLifecycleEmail(event, vars, siteOriginOverride);
+  if (!override || !override.is_active) {
+    return { ...base, isCustomized: false };
+  }
+  const origin = (siteOriginOverride ?? getSiteOrigin()).replace(/\/+$/, '');
+  const logoUrl = getBrandLogoUrl(origin);
+  const subject = applyTemplatePlaceholders(override.subject_template, vars, { escapeHtml: false }).trim() || base.subject;
+  const heading = applyTemplatePlaceholders(override.heading_template, vars, { escapeHtml: false }).trim() || base.label;
+  // Escape both literal template markup and interpolated variables so custom text cannot inject unsafe HTML/JS
+  const rawBody = applyTemplatePlaceholders(escapeEmailHtml(override.body_html_template), vars, { escapeHtml: true });
+  const bodyHtml = rawBody
+    .split(/\n{2,}/)
+    .map((para) => `<p style="margin:0 0 12px 0;">${para.replace(/\n/g, '<br />')}</p>`)
+    .join('');
+  const defaultActionUrl =
+    event === 'account_activated' || event === 'payment_approved' || event === 'plan_upgraded'
+      ? `${origin}/dashboard`
+      : event === 'admin_manual_payment_alert'
+        ? `${origin}/admin`
+        : event === 'password_reset'
+          ? `${origin}/reset-password`
+          : event === 'password_changed'
+            ? `${origin}/settings?tab=security`
+            : ['payment_received', 'subscription_activated', 'subscription_renewed', 'subscription_expired', 'subscription_cancelled', 'plan_downgraded'].includes(event)
+              ? `${origin}/settings/billing`
+              : `${origin}/onboarding/activate`;
+  const ctaUrl = vars.actionUrl || defaultActionUrl;
+  const ctaLabel = override.cta_label?.trim() || undefined;
+  const badgeText = override.badge_text?.trim() || undefined;
+  const badgeTone = override.badge_tone ?? 'teal';
+  const secondaryNote = override.secondary_note?.trim()
+    ? applyTemplatePlaceholders(escapeEmailHtml(override.secondary_note.trim()), vars, { escapeHtml: true })
+    : undefined;
+  const html = renderBizVoxaEmailHtml({
+    logoUrl,
+    preheader: subject,
+    badgeText,
+    badgeTone,
+    heading,
+    bodyHtml,
+    ctaLabel,
+    ctaUrl,
+    secondaryNote,
+  });
+  const text = override.text_template?.trim()
+    ? applyTemplatePlaceholders(override.text_template.trim(), vars, { escapeHtml: false })
+    : `${heading}\n\n${applyTemplatePlaceholders(override.body_html_template, vars, { escapeHtml: false })}\n\n${ctaLabel ? `${ctaLabel}: ${ctaUrl}` : ctaUrl}`;
+  return {
+    ...base,
+    label: override.label?.trim() || base.label,
+    subject,
+    html,
+    text,
+    isCustomized: true,
+  };
+}
+
+export async function loadActiveEmailTemplateOverride(
+  event: LifecycleEmailEvent
+): Promise<EmailTemplateOverride | null> {
+  if (!process.env.NEXT_PUBLIC_SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) {
+    return null;
+  }
+  try {
+    const admin = createServiceClient();
+    const { data } = await admin
+      .from('email_templates')
+      .select('event_key, label, subject_template, heading_template, body_html_template, text_template, cta_label, badge_text, badge_tone, secondary_note, is_active')
+      .eq('event_key', event)
+      .eq('is_active', true)
+      .maybeSingle();
+    return (data as EmailTemplateOverride | null) ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export async function sendLifecycleEmail(
   event: LifecycleEmailEvent,
   recipient: { email: string; name?: string },
   vars: EmailTemplateVars = {},
-  options?: { tags?: string[]; idempotencyKey?: string; siteOrigin?: string }
-): Promise<SendEmailResult & { subject: string }> {
-  const rendered = renderLifecycleEmail(event, { ...vars, recipientName: vars.recipientName ?? recipient.name, userEmail: vars.userEmail ?? recipient.email }, options?.siteOrigin);
+  options?: { tags?: string[]; idempotencyKey?: string; siteOrigin?: string; tenantId?: string; skipOverride?: boolean }
+): Promise<SendEmailResult & { subject: string; deduplicated?: boolean; customized?: boolean }> {
+  const dbEnabled = Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY);
+
+  // Deduplicate retries using email_delivery_logs.idempotency_key
+  if (dbEnabled && options?.idempotencyKey) {
+    try {
+      const admin = createServiceClient();
+      const { data: existing } = await admin
+        .from('email_delivery_logs')
+        .select('id, status, subject, message_id, provider')
+        .eq('idempotency_key', options.idempotencyKey)
+        .in('status', ['sent', 'dry_run'])
+        .maybeSingle();
+      if (existing) {
+        return {
+          provider: (existing.provider === 'smtp' ? 'smtp' : 'brevo'),
+          dryRun: existing.status === 'dry_run',
+          messageId: existing.message_id ?? undefined,
+          subject: existing.subject,
+          deduplicated: true,
+        };
+      }
+    } catch {
+      // fail open on log table check so critical emails are never blocked
+    }
+  }
+
+  const override = options?.skipOverride ? null : await loadActiveEmailTemplateOverride(event);
+  const rendered = renderLifecycleEmailWithOverride(
+    event,
+    { ...vars, recipientName: vars.recipientName ?? recipient.name, userEmail: vars.userEmail ?? recipient.email },
+    override,
+    options?.siteOrigin
+  );
   const adapter = new BrevoEmailAdapter(process.env.BREVO_API_KEY);
-  const result = await adapter.sendEmail({
-    to: [recipient],
-    subject: rendered.subject,
-    html: rendered.html,
-    text: rendered.text,
-    tags: options?.tags ?? ['bizvoxa', event],
-    idempotencyKey: options?.idempotencyKey,
-  });
-  return { ...result, subject: rendered.subject };
+  try {
+    const result = await adapter.sendEmail({
+      to: [recipient],
+      subject: rendered.subject,
+      html: rendered.html,
+      text: rendered.text,
+      tags: options?.tags ?? ['bizvoxa', event],
+      idempotencyKey: options?.idempotencyKey,
+    });
+    if (dbEnabled) {
+      await createServiceClient()
+        .from('email_delivery_logs')
+        .insert({
+          event_key: event,
+          recipient_email: recipient.email,
+          subject: rendered.subject,
+          provider: result.provider,
+          status: result.dryRun ? 'dry_run' : 'sent',
+          message_id: result.messageId ?? null,
+          idempotency_key: options?.idempotencyKey ?? null,
+          tenant_id: options?.tenantId ?? null,
+          metadata: { customized: rendered.isCustomized },
+        })
+        .then(() => undefined, () => undefined);
+    }
+    return { ...result, subject: rendered.subject, customized: rendered.isCustomized };
+  } catch (err) {
+    if (dbEnabled) {
+      await createServiceClient()
+        .from('email_delivery_logs')
+        .insert({
+          event_key: event,
+          recipient_email: recipient.email,
+          subject: rendered.subject,
+          provider: 'brevo',
+          status: 'failed',
+          error_code: err instanceof Error ? err.message.slice(0, 120) : 'email_failed',
+          idempotency_key: options?.idempotencyKey ?? null,
+          tenant_id: options?.tenantId ?? null,
+          metadata: { customized: rendered.isCustomized },
+        })
+        .then(() => undefined, () => undefined);
+    }
+    throw err;
+  }
 }

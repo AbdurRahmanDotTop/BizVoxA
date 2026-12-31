@@ -3,6 +3,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
 import { createClient } from '@/lib/supabase/server';
 import { createServiceClient } from '@/lib/supabase/service';
+import { resolveSiteOrigin } from '@/lib/config/site-url';
 import {
   activateTenantAfterVerifiedPayment,
   getSuperAdminEmails,
@@ -385,7 +386,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const origin = request.nextUrl.origin;
+    const origin = resolveSiteOrigin(request);
     const callbackUrl = `${origin}/payments/result/${publicToken}`;
     const cancelUrl = `${origin}/onboarding/activate?cancelled=1&ref=${encodeURIComponent(inv.invoice_number)}`;
     try {

@@ -15,6 +15,7 @@
 
 import crypto from 'node:crypto';
 import { createServiceClient } from '@/lib/supabase/service';
+import { resolveSiteOrigin } from '@/lib/config/site-url';
 import { decrypt, encrypt } from '@/lib/whatsapp/encryption';
 import type { BusyInterval } from './availability';
 
@@ -37,7 +38,7 @@ export interface GoogleCalendarEnvConfig {
 export function getGoogleCalendarEnvConfig(originOverride?: string): GoogleCalendarEnvConfig {
   const clientId = (process.env.GOOGLE_CLIENT_ID ?? '').trim();
   const clientSecret = (process.env.GOOGLE_CLIENT_SECRET ?? '').trim();
-  const fallbackOrigin = (originOverride || process.env.NEXT_PUBLIC_SITE_URL || 'http://127.0.0.1:3000').replace(/\/+$/, '');
+  const fallbackOrigin = (originOverride || resolveSiteOrigin()).replace(/\/+$/, '');
   const redirectUri = (
     process.env.GOOGLE_CALENDAR_REDIRECT_URI ?? `${fallbackOrigin}/api/integrations/google-calendar/callback`
   ).trim();
