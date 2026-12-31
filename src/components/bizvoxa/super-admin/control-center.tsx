@@ -15,6 +15,7 @@ import {
   Mail,
   Menu,
   Plug,
+  RefreshCw,
   ScrollText,
   Settings,
   ShieldCheck,
@@ -33,6 +34,7 @@ import { EntitlementsPanel } from './entitlements-panel';
 import { EmailTemplatesPanel } from './email-templates-panel';
 import { AuditLogsPanel, IntegrationsPanel, SupportInquiriesPanel } from './ops-integrations-audit-panels';
 import { BackupsPanel } from './backups-panel';
+import { AdminFeedbackBanner, readApiJson, useAdminAction } from './admin-ui';
 import { formatBytes, formatDateTime } from './types';
 
 type TabKey =
@@ -109,21 +111,32 @@ export function SuperAdminControlCenter({ operatorEmail }: { operatorEmail?: str
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [overview, setOverview] = useState<OverviewData | null>(null);
+  const { busyKey, isBusy, feedback, setFeedback, clearFeedback, runAction } = useAdminAction();
+
+  const fetchOverview = useCallback(async () => {
+    const res = await fetch('/api/admin/overview', { cache: 'no-store' });
+    const data = await readApiJson<OverviewData & { error?: string }>(res, 'Could not load overview metrics');
+    setOverview(data);
+  }, []);
 
   const loadOverview = useCallback(async () => {
-    const res = await fetch('/api/admin/overview', { cache: 'no-store' });
-    if (res.ok) setOverview((await res.json()) as OverviewData);
-  }, []);
+    await runAction('overview:refresh', 'Refreshing platform overview...', fetchOverview, 'Overview metrics updated.');
+  }, [fetchOverview, runAction]);
 
   useEffect(() => {
     let cancelled = false;
     async function init() {
-      const res = await fetch('/api/admin/overview', { cache: 'no-store' });
-      if (!cancelled && res.ok) setOverview((await res.json()) as OverviewData);
+      try {
+        const res = await fetch('/api/admin/overview', { cache: 'no-store' });
+        const data = await readApiJson<OverviewData & { error?: string }>(res, 'Could not load overview metrics');
+        if (!cancelled) setOverview(data);
+      } catch (err) {
+        if (!cancelled) setFeedback({ tone: 'err', text: err instanceof Error ? err.message : 'Failed to load overview.' });
+      }
     }
     void init();
     return () => { cancelled = true; };
-  }, []);
+  }, [setFeedback]);
 
   return (
     <div className="flex min-h-screen bg-background text-foreground">
@@ -217,6 +230,19 @@ export function SuperAdminControlCenter({ operatorEmail }: { operatorEmail?: str
         <main className="mx-auto w-full max-w-7xl flex-1 p-4 sm:p-6 lg:p-8">
           {tab === 'overview' && (
             <div className="space-y-6">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-sm text-muted-foreground">Centralized Super Admin overview — click any card to manage its module.</p>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => void loadOverview()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium hover:bg-muted disabled:opacity-60"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${busyKey === 'overview:refresh' ? 'animate-spin' : ''}`} aria-hidden="true" />
+                  {busyKey === 'overview:refresh' ? 'Refreshing...' : 'Refresh Overview'}
+                </button>
+              </div>
+              <AdminFeedbackBanner feedback={feedback} onDismiss={clearFeedback} />
               <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
                 {[
                   { label: 'Companies / Tenants', value: `${overview?.counts.tenantsTotal ?? '—'}`, sub: `${overview?.counts.tenantsActive ?? 0} active · ${overview?.counts.tenantsSuspended ?? 0} suspended`, icon: Building2, go: 'companies' as TabKey },

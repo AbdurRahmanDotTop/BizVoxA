@@ -1,7 +1,8 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { Pencil, Plus, RefreshCw, Search, ShieldAlert, Trash2, Users, X } from 'lucide-react';
+import { Loader2, Pencil, Plus, RefreshCw, Search, ShieldAlert, Trash2, Users, X } from 'lucide-react';
+import { AdminFeedbackBanner, readApiJson, useAdminAction } from './admin-ui';
 import {
   PLATFORM_ROLE_LIST,
   TENANT_ROLE_LIST,
@@ -15,11 +16,10 @@ export function UsersPanel() {
   const [users, setUsers] = useState<UserRow[]>([]);
   const [tenants, setTenants] = useState<TenantRow[]>([]);
   const [search, setSearch] = useState('');
-  const [feedback, setFeedback] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<UserRow | null>(null);
   const [confirmEmail, setConfirmEmail] = useState('');
   const [deleteSoloTenant, setDeleteSoloTenant] = useState(true);
-  const [deleting, setDeleting] = useState(false);
+  const { busyKey, isBusy, feedback, setFeedback, clearFeedback, runAction } = useAdminAction();
 
   // Create form
   const [email, setEmail] = useState('');
@@ -41,18 +41,21 @@ export function UsersPanel() {
   const [assignTenantRole, setAssignTenantRole] = useState('agent');
   const [assignPlatformRole, setAssignPlatformRole] = useState('');
 
-  const load = useCallback(async (query = '') => {
-    try {
-      const [uRes, tRes] = await Promise.all([
-        fetch(`/api/admin/users?q=${encodeURIComponent(query)}`, { cache: 'no-store' }),
-        fetch('/api/admin/tenants', { cache: 'no-store' }),
-      ]);
-      if (uRes.ok) setUsers(((await uRes.json()) as { data?: UserRow[] }).data ?? []);
-      if (tRes.ok) setTenants(((await tRes.json()) as { data?: TenantRow[] }).data ?? []);
-    } catch {
-      setFeedback({ tone: 'err', text: 'Could not load users.' });
-    }
+  const fetchAll = useCallback(async (query = '') => {
+    const [uRes, tRes] = await Promise.all([
+      fetch(`/api/admin/users?q=${encodeURIComponent(query)}`, { cache: 'no-store' }),
+      fetch('/api/admin/tenants', { cache: 'no-store' }),
+    ]);
+    const uBody = await readApiJson<{ data?: UserRow[]; error?: string }>(uRes, 'Could not load users');
+    const tBody = await readApiJson<{ data?: TenantRow[]; error?: string }>(tRes, 'Could not load companies');
+    setUsers(uBody.data ?? []);
+    setTenants(tBody.data ?? []);
+    return (uBody.data ?? []).length;
   }, []);
+
+  const load = useCallback(async (query = '') => {
+    await runAction('refresh', 'Loading users and companies...', () => fetchAll(query), (n) => `Loaded ${n} user accounts.`);
+  }, [fetchAll, runAction]);
 
   useEffect(() => {
     let cancelled = false;
@@ -63,51 +66,58 @@ export function UsersPanel() {
           fetch('/api/admin/tenants', { cache: 'no-store' }),
         ]);
         if (cancelled) return;
-        if (uRes.ok) setUsers(((await uRes.json()) as { data?: UserRow[] }).data ?? []);
-        if (tRes.ok) setTenants(((await tRes.json()) as { data?: TenantRow[] }).data ?? []);
-      } catch {
-        if (!cancelled) setFeedback({ tone: 'err', text: 'Could not load users.' });
+        const uBody = await readApiJson<{ data?: UserRow[]; error?: string }>(uRes, 'Could not load users');
+        const tBody = await readApiJson<{ data?: TenantRow[]; error?: string }>(tRes, 'Could not load companies');
+        if (!cancelled) {
+          setUsers(uBody.data ?? []);
+          setTenants(tBody.data ?? []);
+        }
+      } catch (err) {
+        if (!cancelled) setFeedback({ tone: 'err', text: err instanceof Error ? err.message : 'Could not load users.' });
       }
     }
     void init();
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [setFeedback]);
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
-    setFeedback(null);
-    const res = await fetch('/api/admin/users', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        email,
-        password,
-        fullName,
-        platformRole: platformRole || null,
-        tenantId: tenantId || null,
-        tenantRole,
-      }),
-    });
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    if (!res.ok) {
-      setFeedback({ tone: 'err', text: body.error ?? 'Could not create user.' });
-      return;
+    const ok = await runAction(
+      'user:create',
+      `Creating user account ${email}...`,
+      async () => {
+        const res = await fetch('/api/admin/users', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            email,
+            password,
+            fullName,
+            platformRole: platformRole || null,
+            tenantId: tenantId || null,
+            tenantRole,
+          }),
+        });
+        await readApiJson(res, 'Could not create user');
+        await fetchAll(search);
+        return true;
+      },
+      `User account ${email} created & confirmed.`
+    );
+    if (ok) {
+      setEmail('');
+      setPassword('');
+      setFullName('');
+      setPlatformRole('');
+      setTenantId('');
     }
-    setEmail('');
-    setPassword('');
-    setFullName('');
-    setPlatformRole('');
-    setTenantId('');
-    setFeedback({ tone: 'ok', text: 'User account created & confirmed.' });
-    await load(search);
   }
 
   async function handleEditSave(e: React.FormEvent) {
     e.preventDefault();
     if (!editTarget) return;
-    setFeedback(null);
     const payload: Record<string, unknown> = {};
     if (editName.trim() && editName.trim() !== editTarget.fullName) payload.fullName = editName.trim();
     if (editEmail.trim() && editEmail.trim().toLowerCase() !== editTarget.email.toLowerCase()) payload.email = editEmail.trim();
@@ -116,68 +126,75 @@ export function UsersPanel() {
       setFeedback({ tone: 'err', text: 'Make at least one change before saving.' });
       return;
     }
-    const res = await fetch(`/api/admin/users/${editTarget.id}`, {
-      method: 'PATCH',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    if (!res.ok) {
-      setFeedback({ tone: 'err', text: body.error ?? 'Could not update user.' });
-      return;
+    const target = editTarget;
+    const ok = await runAction(
+      'user:edit',
+      `Updating user ${target.email}...`,
+      async () => {
+        const res = await fetch(`/api/admin/users/${target.id}`, {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        await readApiJson(res, 'Could not update user');
+        await fetchAll(search);
+        return true;
+      },
+      `User profile for ${target.email} updated cleanly across platform.`
+    );
+    if (ok) {
+      setEditTarget(null);
+      setEditPassword('');
     }
-    setEditTarget(null);
-    setEditPassword('');
-    setFeedback({ tone: 'ok', text: 'User profile updated cleanly across platform.' });
-    await load(search);
   }
 
   async function userAction(id: string, payload: Record<string, unknown>, msg: string) {
-    setFeedback(null);
-    const res = await fetch(`/api/admin/users/${id}`, {
-      method: 'PATCH',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    if (!res.ok) {
-      setFeedback({ tone: 'err', text: body.error ?? 'Action failed.' });
-      return;
-    }
-    setFeedback({ tone: 'ok', text: msg });
-    await load(search);
+    await runAction(
+      `user:action:${id}`,
+      'Updating user roles and status...',
+      async () => {
+        const res = await fetch(`/api/admin/users/${id}`, {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        await readApiJson(res, 'Action failed');
+        await fetchAll(search);
+      },
+      msg
+    );
   }
 
   async function handleDelete() {
-    if (!deleteTarget || deleting) return;
-    setDeleting(true);
-    setFeedback(null);
-    try {
-      const res = await fetch(`/api/admin/users/${deleteTarget.id}`, {
-        method: 'DELETE',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ confirmEmail: confirmEmail.trim(), deleteSoloTenant }),
-      });
-      const body = (await res.json().catch(() => ({}))) as {
-        error?: string;
-        deletedSoloTenantIds?: string[];
-        transferredAccounts?: string[];
-        removedStorageFiles?: number;
-      };
-      if (!res.ok) {
-        setFeedback({ tone: 'err', text: body.error ?? 'Could not delete user.' });
-        return;
-      }
-      const notes: string[] = [`User ${deleteTarget.email} deleted cleanly.`];
-      if ((body.deletedSoloTenantIds?.length ?? 0) > 0) notes.push(`Removed ${body.deletedSoloTenantIds?.length} solo workspace(s).`);
-      if ((body.transferredAccounts?.length ?? 0) > 0) notes.push(`Transferred ${body.transferredAccounts?.length} shared account owner(s).`);
-      if ((body.removedStorageFiles ?? 0) > 0) notes.push(`Cleaned ${body.removedStorageFiles} uploaded file(s).`);
-      setFeedback({ tone: 'ok', text: notes.join(' ') });
+    if (!deleteTarget) return;
+    const target = deleteTarget;
+    const ok = await runAction(
+      `user:delete:${target.id}`,
+      `Deleting user ${target.email} and cleaning linked records...`,
+      async () => {
+        const res = await fetch(`/api/admin/users/${target.id}`, {
+          method: 'DELETE',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ confirmEmail: confirmEmail.trim(), deleteSoloTenant }),
+        });
+        const body = await readApiJson<{
+          error?: string;
+          deletedSoloTenantIds?: string[];
+          transferredAccounts?: string[];
+          removedStorageFiles?: number;
+        }>(res, 'Could not delete user');
+        await fetchAll(search);
+        const notes: string[] = [`User ${target.email} deleted cleanly.`];
+        if ((body.deletedSoloTenantIds?.length ?? 0) > 0) notes.push(`Removed ${body.deletedSoloTenantIds?.length} solo workspace(s).`);
+        if ((body.transferredAccounts?.length ?? 0) > 0) notes.push(`Transferred ${body.transferredAccounts?.length} shared account owner(s).`);
+        if ((body.removedStorageFiles ?? 0) > 0) notes.push(`Cleaned ${body.removedStorageFiles} uploaded file(s).`);
+        return notes.join(' ');
+      },
+      (msg) => msg
+    );
+    if (ok) {
       setDeleteTarget(null);
       setConfirmEmail('');
-      await load(search);
-    } finally {
-      setDeleting(false);
     }
   }
 
@@ -217,18 +234,7 @@ export function UsersPanel() {
         </div>
       </div>
 
-      {feedback && (
-        <div
-          role={feedback.tone === 'err' ? 'alert' : 'status'}
-          className={`rounded-lg border px-4 py-2.5 text-sm font-medium ${
-            feedback.tone === 'ok'
-              ? 'border-[#006B5C]/40 bg-[#E6F4EE] text-[#00382E]'
-              : 'border-[#BA1A1A]/40 bg-[#FFEDE9] text-[#5D1807]'
-          }`}
-        >
-          {feedback.text}
-        </div>
-      )}
+      <AdminFeedbackBanner feedback={feedback} onDismiss={clearFeedback} />
 
       <form onSubmit={(e) => void handleCreate(e)} className="grid gap-3 rounded-xl border border-border bg-card p-5 sm:grid-cols-2 lg:grid-cols-3">
         <div className="sm:col-span-2 lg:col-span-3">
@@ -270,8 +276,9 @@ export function UsersPanel() {
           </select>
         </label>
         <div className="sm:col-span-2 lg:col-span-3 flex justify-end">
-          <button type="submit" className="rounded-md bg-[#006B5C] px-4 py-2 text-sm font-semibold text-white hover:opacity-95">
-            Create User
+          <button type="submit" disabled={isBusy} className="inline-flex items-center gap-1.5 rounded-md bg-[#006B5C] px-4 py-2 text-sm font-semibold text-white hover:opacity-95 disabled:opacity-60">
+            {busyKey === 'user:create' && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+            {busyKey === 'user:create' ? 'Creating User...' : 'Create User'}
           </button>
         </div>
       </form>
@@ -303,7 +310,10 @@ export function UsersPanel() {
           </div>
           <div className="flex justify-end gap-2">
             <button type="button" onClick={() => setEditTarget(null)} className="rounded-md border border-border px-3 py-1.5 text-xs">Cancel</button>
-            <button type="submit" className="rounded-md bg-[#006B5C] px-4 py-1.5 text-xs font-semibold text-white">Save Changes</button>
+            <button type="submit" disabled={isBusy} className="inline-flex items-center gap-1.5 rounded-md bg-[#006B5C] px-4 py-1.5 text-xs font-semibold text-white disabled:opacity-60">
+              {busyKey === 'user:edit' && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+              {busyKey === 'user:edit' ? 'Saving...' : 'Save Changes'}
+            </button>
           </div>
         </form>
       )}
@@ -500,11 +510,12 @@ export function UsersPanel() {
             />
             <button
               type="button"
-              disabled={deleting}
+              disabled={isBusy}
               onClick={() => void handleDelete()}
-              className="rounded-md bg-[#BA1A1A] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-md bg-[#BA1A1A] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
             >
-              {deleting ? 'Deleting...' : 'Permanently Delete'}
+              {busyKey === `user:delete:${deleteTarget.id}` && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+              {busyKey === `user:delete:${deleteTarget.id}` ? 'Deleting...' : 'Permanently Delete'}
             </button>
             <button type="button" onClick={() => setDeleteTarget(null)} className="rounded-md border border-[#9A4430]/40 bg-white px-3 py-1.5 text-xs text-[#101828]">
               Cancel

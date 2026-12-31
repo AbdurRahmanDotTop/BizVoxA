@@ -423,13 +423,36 @@ export async function PATCH(request: NextRequest) {
 export async function DELETE(request: NextRequest) {
   try {
     const operator = await requirePlatformRole('super_admin');
+    const feeRuleId = (request.nextUrl.searchParams.get('feeRuleId') ?? '').trim();
+    const admin = createServiceClient();
+
+    if (feeRuleId) {
+      if (!z.string().uuid().safeParse(feeRuleId).success) {
+        return NextResponse.json({ error: 'Invalid fee rule id' }, { status: 400 });
+      }
+      const { data: rule } = await admin.from('platform_fee_rules').select('id, code, name').eq('id', feeRuleId).maybeSingle();
+      if (!rule) return NextResponse.json({ error: 'Fee rule not found' }, { status: 404 });
+      const { error } = await admin.from('platform_fee_rules').delete().eq('id', feeRuleId);
+      if (error) return NextResponse.json({ error: 'Could not delete fee rule' }, { status: 500 });
+
+      await admin.from('audit_logs').insert({
+        tenant_id: null,
+        actor_user_id: operator.userId,
+        actor_platform_role: 'super_admin',
+        action: 'platform_fee_rule.deleted',
+        target_type: 'platform_fee_rule',
+        target_id: rule.id,
+        metadata: { code: rule.code, name: rule.name },
+      });
+      return NextResponse.json({ ok: true, deletedFeeRuleId: rule.id });
+    }
+
     const id = (request.nextUrl.searchParams.get('id') ?? '').trim();
     const force = request.nextUrl.searchParams.get('force') === 'true';
     if (!z.string().uuid().safeParse(id).success) {
       return NextResponse.json({ error: 'Invalid payment record id' }, { status: 400 });
     }
 
-    const admin = createServiceClient();
     const { data: intent } = await admin.from('platform_payment_intents').select('*').eq('id', id).maybeSingle();
     if (!intent) return NextResponse.json({ error: 'Payment record not found' }, { status: 404 });
 

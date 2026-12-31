@@ -48,29 +48,32 @@ export async function PATCH(request: NextRequest) {
     const admin = createServiceClient();
     let tenantId: string | null = null;
     if (parsed.data.kind === 'payment') {
-      const { data } = await admin
+      const { data, error } = await admin
         .from('payment_provider_connections')
         .update({ is_active: parsed.data.active, updated_at: new Date().toISOString() })
         .eq('id', parsed.data.id)
         .select('tenant_id')
         .maybeSingle();
-      tenantId = data?.tenant_id ?? null;
+      if (error || !data) return NextResponse.json({ error: 'Payment connection not found' }, { status: 404 });
+      tenantId = data.tenant_id;
     } else if (parsed.data.kind === 'whatsapp') {
-      const { data } = await admin
+      const { data, error } = await admin
         .from('wa_connections')
         .update({ status: parsed.data.active ? 'connected' : 'restricted', updated_at: new Date().toISOString() })
         .eq('id', parsed.data.id)
         .select('tenant_id')
         .maybeSingle();
-      tenantId = data?.tenant_id ?? null;
+      if (error || !data) return NextResponse.json({ error: 'WhatsApp connection not found' }, { status: 404 });
+      tenantId = data.tenant_id;
     } else {
-      const { data } = await admin
+      const { data, error } = await admin
         .from('channel_connections')
         .update({ status: parsed.data.active ? 'connected' : 'disabled' })
         .eq('id', parsed.data.id)
         .select('tenant_id')
         .maybeSingle();
-      tenantId = data?.tenant_id ?? null;
+      if (error || !data) return NextResponse.json({ error: 'Channel connection not found' }, { status: 404 });
+      tenantId = data.tenant_id;
     }
 
     await admin.from('audit_logs').insert({
@@ -83,6 +86,44 @@ export async function PATCH(request: NextRequest) {
     });
 
     return NextResponse.json({ ok: true });
+  } catch (err) {
+    return toErrorResponse(err);
+  }
+}
+
+export async function DELETE(request: NextRequest) {
+  try {
+    const operator = await requirePlatformRole('super_admin');
+    const kind = (request.nextUrl.searchParams.get('kind') ?? '').trim();
+    const id = (request.nextUrl.searchParams.get('id') ?? '').trim();
+    if (!['whatsapp', 'payment', 'channel', 'calendar'].includes(kind) || !z.string().uuid().safeParse(id).success) {
+      return NextResponse.json({ error: 'Invalid integration kind or id' }, { status: 400 });
+    }
+    const admin = createServiceClient();
+    const table =
+      kind === 'whatsapp'
+        ? 'wa_connections'
+        : kind === 'payment'
+          ? 'payment_provider_connections'
+          : kind === 'channel'
+            ? 'channel_connections'
+            : 'meeting_integrations';
+
+    const { data: existing } = await admin.from(table).select('id, tenant_id').eq('id', id).maybeSingle();
+    if (!existing) return NextResponse.json({ error: 'Integration connection not found' }, { status: 404 });
+
+    const { error } = await admin.from(table).delete().eq('id', id);
+    if (error) return NextResponse.json({ error: 'Could not delete integration connection' }, { status: 500 });
+
+    await admin.from('audit_logs').insert({
+      tenant_id: existing.tenant_id,
+      actor_user_id: operator.userId,
+      actor_platform_role: 'super_admin',
+      action: `integration.${kind}_deleted`,
+      target_type: `${kind}_connection`,
+      target_id: id,
+    });
+    return NextResponse.json({ ok: true, deletedId: id });
   } catch (err) {
     return toErrorResponse(err);
   }

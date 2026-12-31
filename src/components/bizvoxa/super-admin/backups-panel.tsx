@@ -5,12 +5,15 @@ import {
   Clock,
   DatabaseBackup,
   Download,
+  Loader2,
+  Pencil,
   Play,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
+import { AdminFeedbackBanner, ConfirmActionBar, readApiJson, useAdminAction } from './admin-ui';
 import { StatusPill, formatBytes, formatDateTime, type TenantRow } from './types';
 
 interface BackupRow {
@@ -47,12 +50,14 @@ export function BackupsPanel() {
   const [schedules, setSchedules] = useState<ScheduleRow[]>([]);
   const [tenants, setTenants] = useState<TenantRow[]>([]);
   const [selectedTenantId, setSelectedTenantId] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const { busyKey, isBusy, feedback, setFeedback, clearFeedback, runAction } = useAdminAction();
 
   const [restoreTarget, setRestoreTarget] = useState<BackupRow | null>(null);
   const [confirmPhrase, setConfirmPhrase] = useState('');
+  const [confirmDeleteBackup, setConfirmDeleteBackup] = useState<BackupRow | null>(null);
+  const [confirmDeleteSchedule, setConfirmDeleteSchedule] = useState<ScheduleRow | null>(null);
 
+  const [editingScheduleId, setEditingScheduleId] = useState<string | null>(null);
   const [schedName, setSchedName] = useState('');
   const [schedScope, setSchedScope] = useState<'tenant' | 'platform'>('platform');
   const [schedTenantId, setSchedTenantId] = useState('');
@@ -60,20 +65,25 @@ export function BackupsPanel() {
   const [schedHour, setSchedHour] = useState(2);
   const [schedRetention, setSchedRetention] = useState(14);
 
-  const load = useCallback(async () => {
+  const fetchAll = useCallback(async () => {
     const [bRes, sRes, tRes] = await Promise.all([
       fetch('/api/admin/backups', { cache: 'no-store' }),
       fetch('/api/admin/backup-schedules', { cache: 'no-store' }),
       fetch('/api/admin/tenants', { cache: 'no-store' }),
     ]);
-    if (bRes.ok) setBackups(((await bRes.json()) as { data?: BackupRow[] }).data ?? []);
-    if (sRes.ok) setSchedules(((await sRes.json()) as { data?: ScheduleRow[] }).data ?? []);
-    if (tRes.ok) {
-      const list = ((await tRes.json()) as { data?: TenantRow[] }).data ?? [];
-      setTenants(list);
-      setSelectedTenantId((prev) => prev || list[0]?.id || '');
-    }
+    const bBody = await readApiJson<{ data?: BackupRow[]; error?: string }>(bRes, 'Could not load backups');
+    const sBody = await readApiJson<{ data?: ScheduleRow[]; error?: string }>(sRes, 'Could not load schedules');
+    const tBody = await readApiJson<{ data?: TenantRow[]; error?: string }>(tRes, 'Could not load companies');
+    setBackups(bBody.data ?? []);
+    setSchedules(sBody.data ?? []);
+    const list = tBody.data ?? [];
+    setTenants(list);
+    setSelectedTenantId((prev) => prev || list[0]?.id || '');
   }, []);
+
+  const load = useCallback(async () => {
+    await runAction('refresh', 'Loading backups and schedules...', fetchAll, 'Backups & schedules refreshed.');
+  }, [fetchAll, runAction]);
 
   useEffect(() => {
     let cancelled = false;
@@ -98,90 +108,158 @@ export function BackupsPanel() {
 
   async function generateBackup(scope: 'tenant' | 'platform') {
     if (scope === 'tenant' && !selectedTenantId) {
-      setFeedback('Please choose a company first.');
+      setFeedback({ tone: 'err', text: 'Please choose a company first.' });
       return;
     }
-    setBusy(true);
-    setFeedback(scope === 'platform' ? 'Generating isolated platform-wide backup...' : 'Generating company backup...');
-    try {
-      const res = await fetch('/api/admin/backups', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(scope === 'platform' ? { scope: 'platform' } : { scope: 'tenant', tenantId: selectedTenantId }),
-      });
-      const body = (await res.json().catch(() => ({}))) as { error?: string; data?: { record_count?: number; size_bytes?: number } };
-      if (!res.ok) {
-        setFeedback(body.error ?? 'Backup generation failed.');
-      } else {
-        setFeedback(`Backup saved (${body.data?.record_count ?? 0} records · ${formatBytes(body.data?.size_bytes)}). SHA-256 verified.`);
-        await load();
-      }
-    } finally {
-      setBusy(false);
-    }
+    await runAction(
+      `backup:${scope}`,
+      scope === 'platform' ? 'Generating isolated platform-wide backup...' : 'Generating company backup...',
+      async () => {
+        const res = await fetch('/api/admin/backups', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(scope === 'platform' ? { scope: 'platform' } : { scope: 'tenant', tenantId: selectedTenantId }),
+        });
+        const body = await readApiJson<{ error?: string; data?: { record_count?: number; size_bytes?: number } }>(
+          res,
+          'Backup generation failed'
+        );
+        await fetchAll();
+        return body.data;
+      },
+      (d) => `Backup saved (${d?.record_count ?? 0} records · ${formatBytes(d?.size_bytes)}). SHA-256 verified.`
+    );
   }
 
   async function handleRestore() {
     if (!restoreTarget) return;
-    setBusy(true);
-    setFeedback('Verifying SHA-256 checksum and restoring backup...');
-    try {
-      const res = await fetch(`/api/admin/backups/${restoreTarget.id}/restore`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ confirmPhrase }),
-      });
-      const body = (await res.json().catch(() => ({}))) as { error?: string; data?: { restoredRows?: number } };
-      if (!res.ok) {
-        setFeedback(body.error ?? 'Restore aborted.');
-      } else {
-        setFeedback(`Restore complete (${body.data?.restoredRows ?? 0} rows restored with verified SHA-256 checksum).`);
-        setRestoreTarget(null);
-        setConfirmPhrase('');
-        await load();
-      }
-    } finally {
-      setBusy(false);
+    const target = restoreTarget;
+    const ok = await runAction(
+      `restore:${target.id}`,
+      'Verifying SHA-256 checksum and restoring backup...',
+      async () => {
+        const res = await fetch(`/api/admin/backups/${target.id}/restore`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ confirmPhrase }),
+        });
+        const body = await readApiJson<{ error?: string; data?: { restoredRows?: number } }>(res, 'Restore aborted');
+        await fetchAll();
+        return body.data?.restoredRows ?? 0;
+      },
+      (rows) => `Restore complete (${rows} rows restored with verified SHA-256 checksum).`
+    );
+    if (ok !== null) {
+      setRestoreTarget(null);
+      setConfirmPhrase('');
     }
   }
 
-  async function handleDelete(id: string) {
-    const res = await fetch(`/api/admin/backups/${id}`, { method: 'DELETE' });
-    if (res.ok) { setFeedback('Backup archive removed.'); await load(); }
+  async function confirmDeleteBackupAction() {
+    if (!confirmDeleteBackup) return;
+    const id = confirmDeleteBackup.id;
+    const ok = await runAction(
+      `backup:del:${id}`,
+      'Deleting backup archive...',
+      async () => {
+        const res = await fetch(`/api/admin/backups/${id}`, { method: 'DELETE' });
+        await readApiJson(res, 'Could not delete backup');
+        await fetchAll();
+        return true;
+      },
+      'Backup archive removed.'
+    );
+    if (ok) setConfirmDeleteBackup(null);
   }
 
-  async function createSchedule(e: React.FormEvent) {
+  async function saveSchedule(e: React.FormEvent) {
     e.preventDefault();
-    const res = await fetch('/api/admin/backup-schedules', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        name: schedName,
-        scope: schedScope,
-        tenantId: schedScope === 'tenant' ? schedTenantId : null,
-        cadence: schedCadence,
-        hourUtc: Number(schedHour),
-        retentionCount: Number(schedRetention),
-        enabled: true,
-      }),
-    });
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    if (!res.ok) { setFeedback(body.error ?? 'Could not create schedule.'); return; }
-    setSchedName('');
-    setFeedback('Automatic backup schedule created.');
-    await load();
+    const isEdit = Boolean(editingScheduleId);
+    const ok = await runAction(
+      'sched:save',
+      isEdit ? `Updating schedule "${schedName}"...` : `Creating backup schedule "${schedName}"...`,
+      async () => {
+        const res = await fetch('/api/admin/backup-schedules', {
+          method: isEdit ? 'PATCH' : 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(
+            isEdit
+              ? {
+                  id: editingScheduleId,
+                  name: schedName.trim(),
+                  cadence: schedCadence,
+                  hourUtc: Number(schedHour),
+                  retentionCount: Number(schedRetention),
+                }
+              : {
+                  name: schedName.trim(),
+                  scope: schedScope,
+                  tenantId: schedScope === 'tenant' ? schedTenantId : null,
+                  cadence: schedCadence,
+                  hourUtc: Number(schedHour),
+                  retentionCount: Number(schedRetention),
+                  enabled: true,
+                }
+          ),
+        });
+        await readApiJson(res, isEdit ? 'Could not update schedule' : 'Could not create schedule');
+        await fetchAll();
+        return true;
+      },
+      isEdit ? 'Backup schedule updated.' : 'Automatic backup schedule created.'
+    );
+    if (ok) {
+      setEditingScheduleId(null);
+      setSchedName('');
+    }
+  }
+
+  async function toggleSchedule(s: ScheduleRow) {
+    await runAction(
+      `sched:toggle:${s.id}`,
+      `${s.enabled ? 'Pausing' : 'Resuming'} schedule "${s.name}"...`,
+      async () => {
+        const res = await fetch('/api/admin/backup-schedules', {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ id: s.id, enabled: !s.enabled }),
+        });
+        await readApiJson(res, 'Could not toggle schedule');
+        await fetchAll();
+      },
+      `Schedule "${s.name}" ${s.enabled ? 'paused' : 'resumed'}.`
+    );
+  }
+
+  async function confirmDeleteScheduleAction() {
+    if (!confirmDeleteSchedule) return;
+    const s = confirmDeleteSchedule;
+    const ok = await runAction(
+      `sched:del:${s.id}`,
+      `Deleting schedule "${s.name}"...`,
+      async () => {
+        const res = await fetch(`/api/admin/backup-schedules?id=${encodeURIComponent(s.id)}`, { method: 'DELETE' });
+        await readApiJson(res, 'Could not delete schedule');
+        await fetchAll();
+        return true;
+      },
+      `Schedule "${s.name}" deleted.`
+    );
+    if (ok) setConfirmDeleteSchedule(null);
   }
 
   async function runDueSchedules() {
-    setBusy(true);
-    try {
-      const res = await fetch('/api/admin/backups/run-scheduled', { method: 'POST' });
-      const body = (await res.json().catch(() => ({}))) as { executedCount?: number; error?: string };
-      setFeedback(res.ok ? `Executed ${body.executedCount ?? 0} due backup schedule(s).` : (body.error ?? 'Schedule runner failed.'));
-      await load();
-    } finally {
-      setBusy(false);
-    }
+    await runAction(
+      'sched:run',
+      'Executing due backup schedules...',
+      async () => {
+        const res = await fetch('/api/admin/backups/run-scheduled', { method: 'POST' });
+        const body = await readApiJson<{ executedCount?: number; error?: string }>(res, 'Schedule runner failed');
+        await fetchAll();
+        return body.executedCount ?? 0;
+      },
+      (n) => `Executed ${n} due backup schedule(s).`
+    );
   }
 
   const expectedRestorePhrase = restoreTarget
@@ -211,7 +289,7 @@ export function BackupsPanel() {
         </div>
       </div>
 
-      {feedback && <div role="status" className="rounded-lg border border-border bg-muted/60 px-4 py-2.5 text-sm">{feedback}</div>}
+      <AdminFeedbackBanner feedback={feedback} onDismiss={clearFeedback} />
 
       <div className="grid gap-4 md:grid-cols-2">
         <div className="rounded-xl border border-border bg-card p-5 space-y-3">
@@ -229,11 +307,12 @@ export function BackupsPanel() {
             </select>
             <button
               type="button"
-              disabled={busy || !selectedTenantId}
+              disabled={isBusy || !selectedTenantId}
               onClick={() => void generateBackup('tenant')}
-              className="rounded-md bg-[#006B5C] px-4 py-2 text-sm font-semibold text-white hover:opacity-95 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-md bg-[#006B5C] px-4 py-2 text-sm font-semibold text-white hover:opacity-95 disabled:opacity-50"
             >
-              Generate Company Backup
+              {busyKey === 'backup:tenant' && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+              {busyKey === 'backup:tenant' ? 'Generating...' : 'Generate Company Backup'}
             </button>
           </div>
         </div>
@@ -245,11 +324,12 @@ export function BackupsPanel() {
           </p>
           <button
             type="button"
-            disabled={busy}
+            disabled={isBusy}
             onClick={() => void generateBackup('platform')}
-            className="rounded-md bg-[#101828] px-4 py-2 text-sm font-semibold text-white hover:bg-[#006B5C] disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-md bg-[#101828] px-4 py-2 text-sm font-semibold text-white hover:bg-[#006B5C] disabled:opacity-50"
           >
-            Generate Full Platform Backup
+            {busyKey === 'backup:platform' && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+            {busyKey === 'backup:platform' ? 'Generating...' : 'Generate Full Platform Backup'}
           </button>
         </div>
       </div>
@@ -268,7 +348,8 @@ export function BackupsPanel() {
               placeholder={expectedRestorePhrase}
               className="rounded-md border border-border bg-card px-3 py-1.5 font-mono text-sm"
             />
-            <button type="button" disabled={busy} onClick={() => void handleRestore()} className="rounded-md bg-[#006B5C] px-3 py-1.5 text-xs font-semibold text-white">
+            <button type="button" disabled={isBusy} onClick={() => void handleRestore()} className="inline-flex items-center gap-1.5 rounded-md bg-[#006B5C] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-60">
+              {busyKey === `restore:${restoreTarget.id}` && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
               Verify &amp; Restore
             </button>
             <button type="button" onClick={() => { setRestoreTarget(null); setConfirmPhrase(''); }} className="rounded-md border border-border bg-card px-3 py-1.5 text-xs">
@@ -276,6 +357,17 @@ export function BackupsPanel() {
             </button>
           </div>
         </div>
+      )}
+
+      {confirmDeleteBackup && (
+        <ConfirmActionBar
+          title={`Delete Backup Archive: ${confirmDeleteBackup.tenantName}`}
+          description={`Permanently remove the ${confirmDeleteBackup.backup_kind} backup archive created ${formatDateTime(confirmDeleteBackup.created_at)}.`}
+          confirmLabel="Delete Archive"
+          busy={busyKey === `backup:del:${confirmDeleteBackup.id}`}
+          onConfirm={() => void confirmDeleteBackupAction()}
+          onCancel={() => setConfirmDeleteBackup(null)}
+        />
       )}
 
       <div className="overflow-x-auto rounded-xl border border-border bg-card" tabIndex={0} aria-label="Backup history table">
@@ -331,8 +423,10 @@ export function BackupsPanel() {
                     )}
                     <button
                       type="button"
-                      onClick={() => void handleDelete(b.id)}
-                      className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-[#BA1A1A] hover:bg-muted"
+                      disabled={isBusy}
+                      aria-label={`Delete backup ${b.id}`}
+                      onClick={() => setConfirmDeleteBackup(b)}
+                      className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-[#BA1A1A] hover:bg-muted disabled:opacity-60"
                     >
                       <Trash2 className="h-3 w-3" />
                     </button>
@@ -349,22 +443,22 @@ export function BackupsPanel() {
           <h3 className="flex items-center gap-2 text-sm font-bold"><Clock className="h-4 w-4 text-[#006B5C]" />Automatic Scheduled Backups ({schedules.length})</h3>
           <button
             type="button"
-            disabled={busy}
+            disabled={isBusy}
             onClick={() => void runDueSchedules()}
-            className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-3 py-1.5 text-xs font-medium hover:bg-muted"
+            className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-3 py-1.5 text-xs font-medium hover:bg-muted disabled:opacity-60"
           >
             <Play className="h-3.5 w-3.5 text-[#006B5C]" />
-            Run Due Schedules Now
+            {busyKey === 'sched:run' ? 'Running...' : 'Run Due Schedules Now'}
           </button>
         </div>
 
-        <form onSubmit={(e) => void createSchedule(e)} className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-7">
+        <form onSubmit={(e) => void saveSchedule(e)} className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-7">
           <input required value={schedName} onChange={(e) => setSchedName(e.target.value)} placeholder="Schedule name" className="rounded-md border border-border bg-background px-2.5 py-1.5 text-xs lg:col-span-2" />
-          <select value={schedScope} onChange={(e) => setSchedScope(e.target.value as 'tenant' | 'platform')} className="rounded-md border border-border bg-background px-2.5 py-1.5 text-xs">
+          <select disabled={Boolean(editingScheduleId)} value={schedScope} onChange={(e) => setSchedScope(e.target.value as 'tenant' | 'platform')} className="rounded-md border border-border bg-background px-2.5 py-1.5 text-xs disabled:opacity-60">
             <option value="platform">Platform-wide</option>
             <option value="tenant">Single company</option>
           </select>
-          {schedScope === 'tenant' && (
+          {schedScope === 'tenant' && !editingScheduleId && (
             <select required value={schedTenantId} onChange={(e) => setSchedTenantId(e.target.value)} className="rounded-md border border-border bg-background px-2.5 py-1.5 text-xs">
               <option value="">Company...</option>
               {tenants.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
@@ -379,8 +473,25 @@ export function BackupsPanel() {
             <input type="number" min={0} max={23} value={schedHour} onChange={(e) => setSchedHour(Number(e.target.value))} title="UTC Hour" className="w-16 rounded-md border border-border bg-background px-2 py-1.5 text-xs" />
             <input type="number" min={1} max={365} value={schedRetention} onChange={(e) => setSchedRetention(Number(e.target.value))} title="Keep count" className="w-16 rounded-md border border-border bg-background px-2 py-1.5 text-xs" />
           </div>
-          <button type="submit" className="rounded-md bg-[#006B5C] px-3 py-1.5 text-xs font-semibold text-white">Add Schedule</button>
+          <div className="flex gap-1.5">
+            <button type="submit" disabled={isBusy} className="flex-1 rounded-md bg-[#006B5C] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-60">
+              {editingScheduleId ? 'Update' : 'Add Schedule'}
+            </button>
+            {editingScheduleId && (
+              <button type="button" onClick={() => { setEditingScheduleId(null); setSchedName(''); }} className="rounded-md border border-border px-2 py-1.5 text-xs">Cancel</button>
+            )}
+          </div>
         </form>
+
+        {confirmDeleteSchedule && (
+          <ConfirmActionBar
+            title={`Delete Schedule: ${confirmDeleteSchedule.name}`}
+            description="Existing backup archives remain stored; only future automatic runs stop."
+            busy={busyKey === `sched:del:${confirmDeleteSchedule.id}`}
+            onConfirm={() => void confirmDeleteScheduleAction()}
+            onCancel={() => setConfirmDeleteSchedule(null)}
+          />
+        )}
 
         <ul className="divide-y divide-border text-xs">
           {schedules.length === 0 ? <li className="py-2 text-muted-foreground">No automatic schedules configured yet.</li> : schedules.map((s) => (
@@ -390,10 +501,25 @@ export function BackupsPanel() {
                 <p className="font-mono text-[11px] text-muted-foreground">{s.cadence} @ {String(s.hour_utc).padStart(2, '0')}:00 UTC · retain {s.retention_count} · next {formatDateTime(s.next_run_at)}</p>
               </div>
               <div className="flex gap-1.5">
-                <button type="button" onClick={() => void fetch('/api/admin/backup-schedules', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: s.id, enabled: !s.enabled }) }).then(() => load())} className="rounded border border-border px-2 py-1">
-                  {s.enabled ? 'Pause' : 'Resume'}
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => {
+                    setEditingScheduleId(s.id);
+                    setSchedName(s.name);
+                    setSchedScope(s.scope);
+                    setSchedCadence(s.cadence);
+                    setSchedHour(s.hour_utc);
+                    setSchedRetention(s.retention_count);
+                  }}
+                  className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 hover:bg-muted"
+                >
+                  <Pencil className="h-3 w-3" aria-hidden="true" />Edit
                 </button>
-                <button type="button" onClick={() => void fetch(`/api/admin/backup-schedules?id=${encodeURIComponent(s.id)}`, { method: 'DELETE' }).then(() => load())} className="rounded border border-border px-2 py-1 text-[#BA1A1A]">
+                <button type="button" disabled={isBusy} onClick={() => void toggleSchedule(s)} className="rounded border border-border px-2 py-1 hover:bg-muted">
+                  {busyKey === `sched:toggle:${s.id}` ? '...' : s.enabled ? 'Pause' : 'Resume'}
+                </button>
+                <button type="button" disabled={isBusy} onClick={() => setConfirmDeleteSchedule(s)} className="rounded border border-border px-2 py-1 text-[#BA1A1A] hover:bg-muted">
                   Delete
                 </button>
               </div>

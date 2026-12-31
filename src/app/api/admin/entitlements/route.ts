@@ -21,6 +21,20 @@ const UpsertTenantOverrideSchema = z.object({
   notes: z.string().trim().max(300).default(''),
 });
 
+const CreateFeatureDefSchema = z.object({
+  key: z.string().trim().toLowerCase().regex(/^[a-z][a-z0-9_.-]{1,80}$/, 'Use lowercase letters, numbers, _, ., -'),
+  description: z.string().trim().min(2).max(400),
+  defaultEnabled: z.boolean().default(false),
+  seedAllPlans: z.boolean().default(true),
+  defaultLimitValue: z.number().int().nonnegative().nullable().default(null),
+});
+
+const UpdateFeatureDefSchema = z.object({
+  key: z.string().trim().min(2).max(80),
+  description: z.string().trim().min(2).max(400).optional(),
+  defaultEnabled: z.boolean().optional(),
+});
+
 /** Super Admin Full CRUD for Plan-Wise Feature Entitlements & Tenant-Specific Overrides. */
 export async function GET(request: NextRequest) {
   try {
@@ -109,16 +123,148 @@ export async function PUT(request: NextRequest) {
   }
 }
 
+export async function POST(request: NextRequest) {
+  try {
+    const operator = await requirePlatformRole('super_admin');
+    const parsed = CreateFeatureDefSchema.safeParse(await request.json().catch(() => null));
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: 'Invalid feature definition. Key must start with a lowercase letter (a-z, 0-9, _, ., -).', issues: parsed.error.flatten().fieldErrors },
+        { status: 400 }
+      );
+    }
+    const admin = createServiceClient();
+    const { data: existing } = await admin.from('feature_flags').select('key').eq('key', parsed.data.key).maybeSingle();
+    if (existing) {
+      return NextResponse.json({ error: `Feature "${parsed.data.key}" already exists.` }, { status: 409 });
+    }
+
+    const { data, error } = await admin
+      .from('feature_flags')
+      .insert({
+        key: parsed.data.key,
+        description: parsed.data.description,
+        default_enabled: parsed.data.defaultEnabled,
+        environments: ['development', 'staging', 'production'],
+        plan_codes: [],
+        updated_at: new Date().toISOString(),
+      })
+      .select('key, description, default_enabled')
+      .single();
+    if (error || !data) {
+      return NextResponse.json({ error: 'Could not create feature definition.' }, { status: 500 });
+    }
+
+    if (parsed.data.seedAllPlans) {
+      const { data: allPlans } = await admin.from('plans').select('id');
+      if ((allPlans ?? []).length > 0) {
+        await admin.from('plan_features').upsert(
+          (allPlans ?? []).map((p) => ({
+            plan_id: p.id,
+            feature_key: data.key,
+            enabled: parsed.data.defaultEnabled,
+            limit_value: parsed.data.defaultLimitValue,
+          })),
+          { onConflict: 'plan_id,feature_key' }
+        );
+      }
+    }
+
+    await admin.from('audit_logs').insert({
+      tenant_id: null,
+      actor_user_id: operator.userId,
+      actor_platform_role: 'super_admin',
+      action: 'feature_definition.created',
+      target_type: 'feature_flag',
+      target_id: data.key,
+      metadata: {
+        description: data.description,
+        default_enabled: data.default_enabled,
+        seeded_all_plans: parsed.data.seedAllPlans,
+      },
+    });
+    return NextResponse.json({ ok: true, data }, { status: 201 });
+  } catch (err) {
+    return toErrorResponse(err);
+  }
+}
+
+export async function PATCH(request: NextRequest) {
+  try {
+    const operator = await requirePlatformRole('super_admin');
+    const parsed = UpdateFeatureDefSchema.safeParse(await request.json().catch(() => null));
+    if (!parsed.success) {
+      return NextResponse.json({ error: 'Invalid feature update payload.' }, { status: 400 });
+    }
+    const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+    if (parsed.data.description !== undefined) patch.description = parsed.data.description;
+    if (parsed.data.defaultEnabled !== undefined) patch.default_enabled = parsed.data.defaultEnabled;
+
+    const admin = createServiceClient();
+    const { data, error } = await admin
+      .from('feature_flags')
+      .update(patch)
+      .eq('key', parsed.data.key)
+      .select('key, description, default_enabled')
+      .maybeSingle();
+    if (error) return NextResponse.json({ error: 'Could not update feature definition.' }, { status: 500 });
+    if (!data) return NextResponse.json({ error: 'Feature definition not found.' }, { status: 404 });
+
+    await admin.from('audit_logs').insert({
+      tenant_id: null,
+      actor_user_id: operator.userId,
+      actor_platform_role: 'super_admin',
+      action: 'feature_definition.updated',
+      target_type: 'feature_flag',
+      target_id: data.key,
+      metadata: parsed.data,
+    });
+    return NextResponse.json({ ok: true, data });
+  } catch (err) {
+    return toErrorResponse(err);
+  }
+}
+
 export async function DELETE(request: NextRequest) {
   try {
     const operator = await requirePlatformRole('super_admin');
+    const deleteFeatureKey = (request.nextUrl.searchParams.get('deleteFeatureKey') ?? '').trim();
+    const admin = createServiceClient();
+
+    if (deleteFeatureKey) {
+      const { data: existing } = await admin.from('feature_flags').select('key').eq('key', deleteFeatureKey).maybeSingle();
+      if (!existing) return NextResponse.json({ error: 'Feature definition not found.' }, { status: 404 });
+
+      await admin.from('tenant_entitlement_overrides').delete().eq('feature_key', deleteFeatureKey);
+      await admin.from('plan_features').delete().eq('feature_key', deleteFeatureKey);
+      const { error } = await admin.from('feature_flags').delete().eq('key', deleteFeatureKey);
+      if (error) return NextResponse.json({ error: 'Could not delete feature definition.' }, { status: 500 });
+
+      await admin.from('audit_logs').insert({
+        tenant_id: null,
+        actor_user_id: operator.userId,
+        actor_platform_role: 'super_admin',
+        action: 'feature_definition.deleted',
+        target_type: 'feature_flag',
+        target_id: deleteFeatureKey,
+      });
+      return NextResponse.json({ ok: true, deletedFeatureKey: deleteFeatureKey });
+    }
+
     const tenantId = (request.nextUrl.searchParams.get('tenantId') ?? '').trim();
     const featureKey = (request.nextUrl.searchParams.get('featureKey') ?? '').trim();
     if (!z.string().uuid().safeParse(tenantId).success || !featureKey) {
       return NextResponse.json({ error: 'Invalid override key' }, { status: 400 });
     }
-    const admin = createServiceClient();
-    await admin.from('tenant_entitlement_overrides').delete().eq('tenant_id', tenantId).eq('feature_key', featureKey);
+    const { data: deleted } = await admin
+      .from('tenant_entitlement_overrides')
+      .delete()
+      .eq('tenant_id', tenantId)
+      .eq('feature_key', featureKey)
+      .select('feature_key')
+      .maybeSingle();
+    if (!deleted) return NextResponse.json({ error: 'Tenant override not found.' }, { status: 404 });
+
     await admin.from('audit_logs').insert({
       tenant_id: tenantId,
       actor_user_id: operator.userId,

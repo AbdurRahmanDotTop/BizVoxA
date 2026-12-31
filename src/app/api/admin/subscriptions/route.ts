@@ -82,3 +82,32 @@ export async function PATCH(request: NextRequest) {
     return toErrorResponse(err);
   }
 }
+
+export async function DELETE(request: NextRequest) {
+  try {
+    const operator = await requirePlatformRole('super_admin');
+    const id = (request.nextUrl.searchParams.get('id') ?? '').trim();
+    if (!z.string().uuid().safeParse(id).success) {
+      return NextResponse.json({ error: 'Invalid subscription id' }, { status: 400 });
+    }
+    const admin = createServiceClient();
+    const { data: existing } = await admin.from('subscriptions').select('id, tenant_id, plan_id, status').eq('id', id).maybeSingle();
+    if (!existing) return NextResponse.json({ error: 'Subscription not found' }, { status: 404 });
+
+    const { error } = await admin.from('subscriptions').delete().eq('id', id);
+    if (error) return NextResponse.json({ error: 'Could not delete subscription' }, { status: 500 });
+
+    await admin.from('audit_logs').insert({
+      tenant_id: existing.tenant_id,
+      actor_user_id: operator.userId,
+      actor_platform_role: 'super_admin',
+      action: 'subscription.deleted',
+      target_type: 'subscription',
+      target_id: existing.id,
+      metadata: { plan_id: existing.plan_id, status: existing.status },
+    });
+    return NextResponse.json({ ok: true, deletedId: existing.id });
+  } catch (err) {
+    return toErrorResponse(err);
+  }
+}

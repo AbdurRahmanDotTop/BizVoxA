@@ -5,12 +5,15 @@ import {
   Building2,
   DatabaseBackup,
   Eye,
+  Loader2,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
   Trash2,
   X,
 } from 'lucide-react';
+import { AdminFeedbackBanner, readApiJson, useAdminAction } from './admin-ui';
 import { StatusPill, formatBytes, formatDateTime, type TenantRow } from './types';
 
 interface TenantDetail {
@@ -43,11 +46,19 @@ interface TenantDetail {
 export function CompaniesPanel({ onBackupCreated }: { onBackupCreated?: () => void }) {
   const [tenants, setTenants] = useState<TenantRow[]>([]);
   const [search, setSearch] = useState('');
-  const [feedback, setFeedback] = useState<string | null>(null);
   const [detail, setDetail] = useState<TenantDetail | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<TenantRow | null>(null);
   const [confirmSlug, setConfirmSlug] = useState('');
   const [finalBackup, setFinalBackup] = useState(true);
+  const { busyKey, isBusy, feedback, setFeedback, clearFeedback, runAction } = useAdminAction();
+
+  // Edit company info state
+  const [editTarget, setEditTarget] = useState<TenantRow | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editSlug, setEditSlug] = useState('');
+  const [editIsAgency, setEditIsAgency] = useState(false);
+  const [editDemoMode, setEditDemoMode] = useState(false);
+  const [editSuspendedReason, setEditSuspendedReason] = useState('');
 
   const [name, setName] = useState('');
   const [slug, setSlug] = useState('');
@@ -55,124 +66,163 @@ export function CompaniesPanel({ onBackupCreated }: { onBackupCreated?: () => vo
   const [isAgency, setIsAgency] = useState(false);
   const [demoMode, setDemoMode] = useState(false);
 
-  const load = useCallback(async (query = '') => {
-    try {
-      const res = await fetch(`/api/admin/tenants?q=${encodeURIComponent(query)}`, { cache: 'no-store' });
-      const body = (await res.json()) as { data?: TenantRow[]; error?: string };
-      if (!res.ok) {
-        setFeedback(body.error ?? 'Could not load companies.');
-        return;
-      }
-      setTenants(body.data ?? []);
-    } catch {
-      setFeedback('Network error loading companies.');
-    }
+  const fetchTenants = useCallback(async (query = '') => {
+    const res = await fetch(`/api/admin/tenants?q=${encodeURIComponent(query)}`, { cache: 'no-store' });
+    const body = await readApiJson<{ data?: TenantRow[]; error?: string }>(res, 'Could not load companies');
+    setTenants(body.data ?? []);
+    return (body.data ?? []).length;
   }, []);
+
+  const load = useCallback(async (query = '') => {
+    await runAction('refresh', 'Loading companies...', () => fetchTenants(query), (n) => `Loaded ${n} registered companies.`);
+  }, [fetchTenants, runAction]);
 
   useEffect(() => {
     let cancelled = false;
     async function init() {
       try {
         const res = await fetch('/api/admin/tenants', { cache: 'no-store' });
-        const body = (await res.json()) as { data?: TenantRow[] };
-        if (!cancelled && res.ok) setTenants(body.data ?? []);
-      } catch {
-        if (!cancelled) setFeedback('Could not load companies.');
+        const body = await readApiJson<{ data?: TenantRow[]; error?: string }>(res, 'Could not load companies');
+        if (!cancelled) setTenants(body.data ?? []);
+      } catch (err) {
+        if (!cancelled) setFeedback({ tone: 'err', text: err instanceof Error ? err.message : 'Could not load companies.' });
       }
     }
     void init();
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [setFeedback]);
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
-    setFeedback(null);
-    const res = await fetch('/api/admin/tenants', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ name, slug, businessEmail: email, isAgency, demoMode }),
-    });
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    if (!res.ok) {
-      setFeedback(body.error ?? 'Could not create company.');
-      return;
+    const ok = await runAction(
+      'company:create',
+      `Creating company "${name}"...`,
+      async () => {
+        const res = await fetch('/api/admin/tenants', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ name, slug, businessEmail: email, isAgency, demoMode }),
+        });
+        await readApiJson(res, 'Could not create company');
+        await fetchTenants(search);
+        return true;
+      },
+      `Company "${name}" created with default workspace & settings.`
+    );
+    if (ok) {
+      setName('');
+      setSlug('');
+      setEmail('');
+      setIsAgency(false);
+      setDemoMode(false);
     }
-    setName('');
-    setSlug('');
-    setEmail('');
-    setIsAgency(false);
-    setDemoMode(false);
-    setFeedback('Company created with default workspace & settings.');
-    await load(search);
+  }
+
+  async function handleEditSave(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editTarget) return;
+    const targetId = editTarget.id;
+    const ok = await runAction(
+      'company:edit',
+      `Updating "${editName}"...`,
+      async () => {
+        const res = await fetch(`/api/admin/tenants/${targetId}`, {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            name: editName.trim(),
+            slug: editSlug.trim().toLowerCase(),
+            isAgency: editIsAgency,
+            demoMode: editDemoMode,
+            suspendedReason: editSuspendedReason.trim() || null,
+          }),
+        });
+        await readApiJson(res, 'Could not update company');
+        await fetchTenants(search);
+        if (detail?.tenant.id === targetId) await openDetail(targetId);
+        return true;
+      },
+      `Company "${editName.trim()}" updated successfully.`
+    );
+    if (ok) setEditTarget(null);
   }
 
   async function handleStatus(t: TenantRow, status: string) {
-    setFeedback(null);
-    const res = await fetch(`/api/admin/tenants/${t.id}`, {
-      method: 'PATCH',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ status }),
-    });
-    if (!res.ok) {
-      setFeedback('Could not update company status.');
-      return;
-    }
-    setFeedback(`${t.name} marked as ${status}.`);
-    await load(search);
-    if (detail?.tenant.id === t.id) await openDetail(t.id);
+    await runAction(
+      `company:status:${t.id}`,
+      `Updating ${t.name} status to ${status}...`,
+      async () => {
+        const res = await fetch(`/api/admin/tenants/${t.id}`, {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ status }),
+        });
+        await readApiJson(res, 'Could not update company status');
+        await fetchTenants(search);
+        if (detail?.tenant.id === t.id) await openDetail(t.id);
+      },
+      `${t.name} marked as ${status}.`
+    );
   }
 
   async function openDetail(id: string) {
-    setFeedback(null);
-    const res = await fetch(`/api/admin/tenants/${id}`, { cache: 'no-store' });
-    const body = (await res.json()) as { data?: TenantDetail; error?: string };
-    if (!res.ok || !body.data) {
-      setFeedback(body.error ?? 'Could not load company profile.');
-      return;
-    }
-    setDetail(body.data);
+    await runAction(
+      `company:view:${id}`,
+      'Loading company profile...',
+      async () => {
+        const res = await fetch(`/api/admin/tenants/${id}`, { cache: 'no-store' });
+        const body = await readApiJson<{ data?: TenantDetail; error?: string }>(res, 'Could not load company profile');
+        if (!body.data) throw new Error('Company profile not returned.');
+        setDetail(body.data);
+      }
+    );
   }
 
   async function handleQuickBackup(t: TenantRow) {
-    setFeedback(`Generating complete backup for ${t.name}...`);
-    const res = await fetch('/api/admin/backups', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ scope: 'tenant', tenantId: t.id }),
-    });
-    const body = (await res.json().catch(() => ({}))) as { error?: string; data?: { record_count?: number } };
-    if (!res.ok) {
-      setFeedback(body.error ?? 'Backup failed.');
-      return;
-    }
-    setFeedback(`Backup completed for ${t.name} (${body.data?.record_count ?? 0} records). Check Backups & Recovery tab.`);
-    await load(search);
-    if (detail?.tenant.id === t.id) await openDetail(t.id);
-    onBackupCreated?.();
+    await runAction(
+      `company:backup:${t.id}`,
+      `Generating complete backup for ${t.name}...`,
+      async () => {
+        const res = await fetch('/api/admin/backups', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ scope: 'tenant', tenantId: t.id }),
+        });
+        const body = await readApiJson<{ error?: string; data?: { record_count?: number } }>(res, 'Backup failed');
+        await fetchTenants(search);
+        if (detail?.tenant.id === t.id) await openDetail(t.id);
+        onBackupCreated?.();
+        return body.data?.record_count ?? 0;
+      },
+      (count) => `Backup completed for ${t.name} (${count} records). Check Backups & Recovery tab.`
+    );
   }
 
   async function handleDelete() {
     if (!deleteTarget) return;
-    setFeedback(null);
-    const res = await fetch(`/api/admin/tenants/${deleteTarget.id}`, {
-      method: 'DELETE',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ confirmSlug, createFinalBackup: finalBackup }),
-    });
-    const body = (await res.json().catch(() => ({}))) as { error?: string; finalBackupId?: string | null };
-    if (!res.ok) {
-      setFeedback(body.error ?? 'Could not delete company.');
-      return;
-    }
-    setFeedback(
-      `Company "${deleteTarget.slug}" deleted.${body.finalBackupId ? ` Safety backup saved (${body.finalBackupId.slice(0, 8)}).` : ''}`
+    const target = deleteTarget;
+    const ok = await runAction(
+      `company:delete:${target.id}`,
+      finalBackup ? `Saving safety backup & deleting ${target.slug}...` : `Deleting ${target.slug}...`,
+      async () => {
+        const res = await fetch(`/api/admin/tenants/${target.id}`, {
+          method: 'DELETE',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ confirmSlug, createFinalBackup: finalBackup }),
+        });
+        const body = await readApiJson<{ error?: string; finalBackupId?: string | null }>(res, 'Could not delete company');
+        if (detail?.tenant.id === target.id) setDetail(null);
+        await fetchTenants(search);
+        return body.finalBackupId ?? null;
+      },
+      (backupId) => `Company "${target.slug}" deleted.${backupId ? ` Safety backup saved (${backupId.slice(0, 8)}).` : ''}`
     );
-    setDeleteTarget(null);
-    setConfirmSlug('');
-    if (detail?.tenant.id === deleteTarget.id) setDetail(null);
-    await load(search);
+    if (ok !== null) {
+      setDeleteTarget(null);
+      setConfirmSlug('');
+    }
   }
 
   return (
@@ -211,11 +261,7 @@ export function CompaniesPanel({ onBackupCreated }: { onBackupCreated?: () => vo
         </div>
       </div>
 
-      {feedback && (
-        <div role="status" className="rounded-lg border border-border bg-muted/60 px-4 py-2.5 text-sm text-foreground">
-          {feedback}
-        </div>
-      )}
+      <AdminFeedbackBanner feedback={feedback} onDismiss={clearFeedback} />
 
       <form onSubmit={(e) => void handleCreate(e)} className="grid gap-3 rounded-xl border border-border bg-card p-5 sm:grid-cols-2 lg:grid-cols-4">
         <div className="sm:col-span-2 lg:col-span-4">
@@ -239,7 +285,7 @@ export function CompaniesPanel({ onBackupCreated }: { onBackupCreated?: () => vo
           Unique Slug
           <input
             required
-            pattern="^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$"
+            pattern="^[a-z0-9][a-z0-9\-]{1,62}[a-z0-9]$"
             value={slug}
             onChange={(e) => setSlug(e.target.value.toLowerCase())}
             placeholder="acme-healthcare"
@@ -269,12 +315,53 @@ export function CompaniesPanel({ onBackupCreated }: { onBackupCreated?: () => vo
           </div>
           <button
             type="submit"
-            className="rounded-md bg-[#006B5C] px-4 py-2 text-sm font-semibold text-white hover:opacity-95"
+            disabled={isBusy}
+            className="inline-flex items-center justify-center gap-1.5 rounded-md bg-[#006B5C] px-4 py-2 text-sm font-semibold text-white hover:opacity-95 disabled:opacity-60"
           >
-            Create company
+            {busyKey === 'company:create' && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+            {busyKey === 'company:create' ? 'Creating...' : 'Create company'}
           </button>
         </div>
       </form>
+
+      {editTarget && (
+        <form onSubmit={(e) => void handleEditSave(e)} className="grid gap-3 rounded-xl border border-[#006B5C]/40 bg-card p-5 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="sm:col-span-2 lg:col-span-4 flex items-center justify-between">
+            <h3 className="flex items-center gap-1.5 text-sm font-bold text-[#006B5C]">
+              <Pencil className="h-4 w-4" aria-hidden="true" />
+              Edit Company: {editTarget.name}
+            </h3>
+            <button type="button" onClick={() => setEditTarget(null)} aria-label="Close edit company" className="rounded p-1 hover:bg-muted">
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+          <label className="text-xs font-medium">
+            Company Name
+            <input required minLength={2} value={editName} onChange={(e) => setEditName(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 text-sm" />
+          </label>
+          <label className="text-xs font-medium">
+            Unique Slug
+            <input required pattern="^[a-z0-9][a-z0-9\-]{1,62}[a-z0-9]$" value={editSlug} onChange={(e) => setEditSlug(e.target.value.toLowerCase())} className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-sm" />
+          </label>
+          <label className="sm:col-span-2 text-xs font-medium">
+            Suspension / Operational Note (optional)
+            <input value={editSuspendedReason} onChange={(e) => setEditSuspendedReason(e.target.value)} placeholder="Visible note for admins" className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 text-sm" />
+          </label>
+          <div className="sm:col-span-2 lg:col-span-4 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex gap-4 text-xs">
+              <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={editIsAgency} onChange={(e) => setEditIsAgency(e.target.checked)} />Agency</label>
+              <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={editDemoMode} onChange={(e) => setEditDemoMode(e.target.checked)} />Demo mode</label>
+            </div>
+            <div className="flex gap-2">
+              <button type="button" onClick={() => setEditTarget(null)} className="rounded border border-border px-3 py-1.5 text-xs">Cancel</button>
+              <button type="submit" disabled={isBusy} className="inline-flex items-center gap-1.5 rounded bg-[#006B5C] px-4 py-1.5 text-xs font-semibold text-white disabled:opacity-60">
+                {busyKey === 'company:edit' && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+                {busyKey === 'company:edit' ? 'Saving...' : 'Save Company'}
+              </button>
+            </div>
+          </div>
+        </form>
+      )}
 
       <div className="overflow-x-auto rounded-xl border border-border bg-card" tabIndex={0} aria-label="Registered companies table">
         <table className="w-full text-left text-sm">
@@ -329,19 +416,37 @@ export function CompaniesPanel({ onBackupCreated }: { onBackupCreated?: () => vo
                     <div className="flex flex-wrap gap-1.5">
                       <button
                         type="button"
+                        disabled={isBusy}
                         onClick={() => void openDetail(t.id)}
-                        className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs hover:bg-muted"
+                        className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-60"
                       >
                         <Eye className="h-3 w-3" />
                         View
                       </button>
                       <button
                         type="button"
-                        onClick={() => void handleQuickBackup(t)}
-                        className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs text-[#006B5C] hover:bg-muted"
+                        disabled={isBusy}
+                        onClick={() => {
+                          setEditTarget(t);
+                          setEditName(t.name);
+                          setEditSlug(t.slug);
+                          setEditIsAgency(t.is_agency);
+                          setEditDemoMode(t.demo_mode);
+                          setEditSuspendedReason(t.suspended_reason ?? '');
+                        }}
+                        className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-60"
                       >
-                        <DatabaseBackup className="h-3 w-3" />
-                        Backup
+                        <Pencil className="h-3 w-3" />
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleQuickBackup(t)}
+                        className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs text-[#006B5C] hover:bg-muted disabled:opacity-60"
+                      >
+                        {busyKey === `company:backup:${t.id}` ? <Loader2 className="h-3 w-3 animate-spin" /> : <DatabaseBackup className="h-3 w-3" />}
+                        {busyKey === `company:backup:${t.id}` ? 'Backing up...' : 'Backup'}
                       </button>
                       {t.status === 'suspended' ? (
                         <button

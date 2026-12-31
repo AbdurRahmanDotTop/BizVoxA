@@ -1,7 +1,8 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Check, Copy, Mail, Monitor, ShieldAlert, Smartphone } from 'lucide-react';
+import { Check, Copy, Loader2, Mail, Monitor, RefreshCw, ShieldAlert, Smartphone } from 'lucide-react';
+import { AdminFeedbackBanner, readApiJson, useAdminAction } from './admin-ui';
 
 interface LifecycleTemplate {
   event: string;
@@ -33,27 +34,43 @@ export function EmailTemplatesPanel() {
   const [selectedId, setSelectedId] = useState<string>('email_verification');
   const [viewport, setViewport] = useState<'desktop' | 'mobile'>('desktop');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [initialLoading, setInitialLoading] = useState(true);
+  const { busyKey, isBusy, feedback, setFeedback, clearFeedback, runAction } = useAdminAction();
+
+  async function refresh() {
+    await runAction('refresh', 'Loading branded email templates...', async () => {
+      const res = await fetch('/api/admin/email-templates', { cache: 'no-store' });
+      const b = await readApiJson<Payload & { error?: string }>(res, 'Could not load email templates');
+      setData(b);
+    }, 'Email templates refreshed.');
+  }
 
   useEffect(() => {
     let cancelled = false;
     async function init() {
-      const res = await fetch('/api/admin/email-templates', { cache: 'no-store' });
-      if (!cancelled && res.ok) {
-        const b = (await res.json()) as Payload;
-        setData(b);
+      try {
+        const res = await fetch('/api/admin/email-templates', { cache: 'no-store' });
+        const b = await readApiJson<Payload & { error?: string }>(res, 'Could not load email templates');
+        if (!cancelled) setData(b);
+      } catch (err) {
+        if (!cancelled) setFeedback({ tone: 'err', text: err instanceof Error ? err.message : 'Failed to load email templates.' });
+      } finally {
+        if (!cancelled) setInitialLoading(false);
       }
     }
     void init();
     return () => { cancelled = true; };
-  }, []);
+  }, [setFeedback]);
 
   async function copyText(key: string, text: string) {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedKey(key);
+      setFeedback({ tone: 'ok', text: `Copied ${key === 'subject' ? 'subject line' : 'HTML template'} to clipboard.` });
       setTimeout(() => setCopiedKey(null), 1800);
     } catch {
       setCopiedKey(null);
+      setFeedback({ tone: 'err', text: 'Clipboard copy failed — check browser permissions.' });
     }
   }
 
@@ -74,14 +91,28 @@ export function EmailTemplatesPanel() {
             Official BizVoxa branding, event-specific subjects, responsive desktop/mobile layout, and zero Supabase default branding.
           </p>
         </div>
-        <span
-          className={`inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold ${
-            data?.brevoConfigured ? 'bg-[#E6F4EE] text-[#00473D]' : 'bg-amber-500/15 text-amber-900 dark:text-amber-300'
-          }`}
-        >
-          {data?.brevoConfigured ? 'Brevo API Connected' : 'Brevo API Key Not Set (Dry-Run Mode)'}
-        </span>
+        <div className="flex items-center gap-2">
+          <span
+            className={`inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold ${
+              data?.brevoConfigured ? 'bg-[#E6F4EE] text-[#00473D]' : 'bg-amber-500/15 text-amber-900 dark:text-amber-300'
+            }`}
+          >
+            {data?.brevoConfigured ? 'Brevo API Connected' : 'Brevo API Key Not Set (Dry-Run Mode)'}
+          </span>
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={() => void refresh()}
+            className="inline-flex items-center gap-1 rounded-lg border border-border bg-card px-3 py-1.5 text-xs hover:bg-muted disabled:opacity-60"
+          >
+            {busyKey === 'refresh' ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
+            Refresh
+          </button>
+        </div>
       </div>
+
+      <AdminFeedbackBanner feedback={feedback} onDismiss={clearFeedback} />
+      {initialLoading && <p className="text-sm text-muted-foreground">Loading email templates...</p>}
 
       <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-xs text-amber-950 dark:text-amber-200">
         <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />

@@ -23,6 +23,7 @@ const CreateScheduleSchema = z
 
 const PatchScheduleSchema = z.object({
   id: z.string().uuid(),
+  name: z.string().trim().min(2).max(120).optional(),
   enabled: z.boolean().optional(),
   cadence: z.enum(['daily', 'weekly', 'monthly']).optional(),
   hourUtc: z.number().int().min(0).max(23).optional(),
@@ -96,11 +97,21 @@ export async function PATCH(request: NextRequest) {
     if (!parsed.success) return NextResponse.json({ error: 'Invalid schedule update' }, { status: 400 });
 
     const admin = createServiceClient();
+    const { data: current } = await admin.from('backup_schedules').select('cadence, hour_utc').eq('id', parsed.data.id).maybeSingle();
+    if (!current) return NextResponse.json({ error: 'Schedule not found' }, { status: 404 });
+
     const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+    if (parsed.data.name !== undefined) patch.name = parsed.data.name;
     if (parsed.data.enabled !== undefined) patch.enabled = parsed.data.enabled;
     if (parsed.data.cadence !== undefined) patch.cadence = parsed.data.cadence;
     if (parsed.data.hourUtc !== undefined) patch.hour_utc = parsed.data.hourUtc;
     if (parsed.data.retentionCount !== undefined) patch.retention_count = parsed.data.retentionCount;
+    if (parsed.data.cadence !== undefined || parsed.data.hourUtc !== undefined) {
+      patch.next_run_at = computeNextRunIso(
+        parsed.data.cadence ?? (current.cadence as 'daily' | 'weekly' | 'monthly'),
+        parsed.data.hourUtc ?? Number(current.hour_utc)
+      );
+    }
 
     const { data, error } = await admin.from('backup_schedules').update(patch).eq('id', parsed.data.id).select('*').maybeSingle();
     if (error || !data) return NextResponse.json({ error: 'Schedule not found' }, { status: 404 });
@@ -126,7 +137,8 @@ export async function DELETE(request: NextRequest) {
     const id = (request.nextUrl.searchParams.get('id') ?? '').trim();
     if (!z.string().uuid().safeParse(id).success) return NextResponse.json({ error: 'Invalid schedule id' }, { status: 400 });
     const admin = createServiceClient();
-    await admin.from('backup_schedules').delete().eq('id', id);
+    const { data: deleted } = await admin.from('backup_schedules').delete().eq('id', id).select('id').maybeSingle();
+    if (!deleted) return NextResponse.json({ error: 'Schedule not found' }, { status: 404 });
     await admin.from('audit_logs').insert({
       tenant_id: null,
       actor_user_id: operator.userId,

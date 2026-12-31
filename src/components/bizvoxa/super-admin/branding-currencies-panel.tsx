@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   CheckCircle2,
   Coins,
+  Loader2,
   Palette,
   Plus,
   RefreshCw,
@@ -11,6 +12,7 @@ import {
   Star,
   Trash2,
 } from 'lucide-react';
+import { AdminFeedbackBanner, readApiJson, useAdminAction } from './admin-ui';
 import { DEFAULT_BRAND_CONFIG, type BrandConfig } from '@/lib/branding/config';
 import {
   formatMinorAmount,
@@ -30,8 +32,8 @@ export function BrandingCurrenciesPanel() {
     taxDisplayNote: 'Pass-through Meta messaging, AI provider usage, and payment-gateway fees are billed separately.',
   });
   const [currencies, setCurrencies] = useState<GlobalCurrency[]>([]);
-  const [feedback, setFeedback] = useState<string | null>(null);
   const [confirmDeleteCode, setConfirmDeleteCode] = useState<string | null>(null);
+  const { busyKey, isBusy, feedback, setFeedback, clearFeedback, runAction } = useAdminAction();
 
   // Add / edit currency form
   const [code, setCode] = useState('');
@@ -42,75 +44,84 @@ export function BrandingCurrenciesPanel() {
   const [fxRate, setFxRate] = useState('');
   const [editingCode, setEditingCode] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
+  const fetchAll = useCallback(async () => {
     const [bRes, cRes] = await Promise.all([
       fetch('/api/admin/branding', { cache: 'no-store' }),
       fetch('/api/admin/currencies', { cache: 'no-store' }),
     ]);
-    if (bRes.ok) {
-      const b = (await bRes.json()) as { brand: BrandConfig; pricingRules: GlobalPricingRules };
-      setBrand(b.brand);
-      setRules(b.pricingRules);
-    }
-    if (cRes.ok) {
-      const c = (await cRes.json()) as { data?: GlobalCurrency[] };
-      setCurrencies(c.data ?? []);
-    }
+    const b = await readApiJson<{ brand: BrandConfig; pricingRules: GlobalPricingRules; error?: string }>(bRes, 'Could not load branding config');
+    const c = await readApiJson<{ data?: GlobalCurrency[]; error?: string }>(cRes, 'Could not load currencies');
+    setBrand(b.brand);
+    setRules(b.pricingRules);
+    setCurrencies(c.data ?? []);
   }, []);
+
+  const load = useCallback(async () => {
+    await runAction('refresh', 'Loading branding and currencies...', fetchAll, 'Branding & currencies refreshed.');
+  }, [fetchAll, runAction]);
 
   useEffect(() => {
     let cancelled = false;
     async function init() {
-      const [bRes, cRes] = await Promise.all([
-        fetch('/api/admin/branding', { cache: 'no-store' }),
-        fetch('/api/admin/currencies', { cache: 'no-store' }),
-      ]);
-      if (cancelled) return;
-      if (bRes.ok) {
-        const b = (await bRes.json()) as { brand: BrandConfig; pricingRules: GlobalPricingRules };
-        setBrand(b.brand);
-        setRules(b.pricingRules);
-      }
-      if (cRes.ok) {
-        const c = (await cRes.json()) as { data?: GlobalCurrency[] };
-        setCurrencies(c.data ?? []);
+      try {
+        const [bRes, cRes] = await Promise.all([
+          fetch('/api/admin/branding', { cache: 'no-store' }),
+          fetch('/api/admin/currencies', { cache: 'no-store' }),
+        ]);
+        if (cancelled) return;
+        const b = await readApiJson<{ brand: BrandConfig; pricingRules: GlobalPricingRules; error?: string }>(bRes, 'Could not load branding config');
+        const c = await readApiJson<{ data?: GlobalCurrency[]; error?: string }>(cRes, 'Could not load currencies');
+        if (!cancelled) {
+          setBrand(b.brand);
+          setRules(b.pricingRules);
+          setCurrencies(c.data ?? []);
+        }
+      } catch (err) {
+        if (!cancelled) setFeedback({ tone: 'err', text: err instanceof Error ? err.message : 'Failed to load branding & currencies.' });
       }
     }
     void init();
     return () => { cancelled = true; };
-  }, []);
+  }, [setFeedback]);
 
   async function saveBrand(e: React.FormEvent) {
     e.preventDefault();
-    setFeedback(null);
-    const res = await fetch('/api/admin/branding', {
-      method: 'PATCH',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ brand }),
-    });
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    if (!res.ok) { setFeedback(body.error ?? 'Could not save branding.'); return; }
-    await refreshGlobalConfig();
-    setFeedback('Global brand logo & identity updated across every screen!');
+    await runAction(
+      'brand:save',
+      'Saving global branding & logo settings...',
+      async () => {
+        const res = await fetch('/api/admin/branding', {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ brand }),
+        });
+        await readApiJson(res, 'Could not save branding');
+        await refreshGlobalConfig();
+      },
+      'Global brand logo & identity updated across every screen!'
+    );
   }
 
   async function saveRules(e: React.FormEvent) {
     e.preventDefault();
-    setFeedback(null);
-    const res = await fetch('/api/admin/branding', {
-      method: 'PATCH',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ pricingRules: rules }),
-    });
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    if (!res.ok) { setFeedback(body.error ?? 'Could not save pricing rules.'); return; }
-    await refreshGlobalConfig();
-    setFeedback('Global pricing rules saved.');
+    await runAction(
+      'rules:save',
+      'Saving global pricing rules...',
+      async () => {
+        const res = await fetch('/api/admin/branding', {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ pricingRules: rules }),
+        });
+        await readApiJson(res, 'Could not save pricing rules');
+        await refreshGlobalConfig();
+      },
+      'Global pricing rules saved.'
+    );
   }
 
   async function saveCurrency(e: React.FormEvent) {
     e.preventDefault();
-    setFeedback(null);
     const payload = {
       code: code.toUpperCase(),
       name,
@@ -119,31 +130,41 @@ export function BrandingCurrenciesPanel() {
       formatLocale: locale,
       exchangeRateToBase: fxRate.trim() === '' ? null : Number(fxRate),
     };
-    const res = await fetch('/api/admin/currencies', {
-      method: editingCode ? 'PATCH' : 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    if (!res.ok) { setFeedback(body.error ?? 'Could not save currency.'); return; }
-    setCode(''); setName(''); setSymbol(''); setDecimals('2'); setLocale('en-US'); setFxRate(''); setEditingCode(null);
-    await load();
-    await refreshGlobalConfig();
-    setFeedback(`Currency ${payload.code} saved globally.`);
+    const ok = await runAction(
+      'currency:save',
+      editingCode ? `Updating currency ${payload.code}...` : `Adding currency ${payload.code}...`,
+      async () => {
+        const res = await fetch('/api/admin/currencies', {
+          method: editingCode ? 'PATCH' : 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        await readApiJson(res, 'Could not save currency');
+        await fetchAll();
+        await refreshGlobalConfig();
+        return true;
+      },
+      `Currency ${payload.code} saved globally.`
+    );
+    if (ok) {
+      setCode(''); setName(''); setSymbol(''); setDecimals('2'); setLocale('en-US'); setFxRate(''); setEditingCode(null);
+    }
   }
 
   async function updateCurrency(curCode: string, patch: { isActive?: boolean; isDefault?: boolean }) {
-    setFeedback(null);
-    const res = await fetch('/api/admin/currencies', {
-      method: 'PATCH',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ code: curCode, ...patch }),
-    });
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    if (!res.ok) { setFeedback(body.error ?? 'Could not update currency.'); return; }
-    await load();
-    await refreshGlobalConfig();
-    setFeedback(
+    await runAction(
+      `currency:update:${curCode}`,
+      patch.isDefault ? `Setting ${curCode} as global default currency...` : `Updating ${curCode}...`,
+      async () => {
+        const res = await fetch('/api/admin/currencies', {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ code: curCode, ...patch }),
+        });
+        await readApiJson(res, 'Could not update currency');
+        await fetchAll();
+        await refreshGlobalConfig();
+      },
       patch.isDefault
         ? `${curCode} is now the global default platform currency.`
         : `${curCode} availability updated.`
@@ -151,14 +172,19 @@ export function BrandingCurrenciesPanel() {
   }
 
   async function deleteCurrency(curCode: string) {
-    setFeedback(null);
-    const res = await fetch(`/api/admin/currencies?code=${encodeURIComponent(curCode)}`, { method: 'DELETE' });
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    setConfirmDeleteCode(null);
-    if (!res.ok) { setFeedback(body.error ?? 'Could not delete currency.'); return; }
-    await load();
-    await refreshGlobalConfig();
-    setFeedback(`Currency ${curCode} deleted.`);
+    const ok = await runAction(
+      `currency:delete:${curCode}`,
+      `Deleting currency ${curCode}...`,
+      async () => {
+        const res = await fetch(`/api/admin/currencies?code=${encodeURIComponent(curCode)}`, { method: 'DELETE' });
+        await readApiJson(res, 'Could not delete currency');
+        await fetchAll();
+        await refreshGlobalConfig();
+        return true;
+      },
+      `Currency ${curCode} deleted.`
+    );
+    if (ok) setConfirmDeleteCode(null);
   }
 
   return (
@@ -178,11 +204,7 @@ export function BrandingCurrenciesPanel() {
         </button>
       </div>
 
-      {feedback && (
-        <div role="status" className="rounded-lg border border-border bg-muted/60 px-4 py-2 text-sm">
-          {feedback}
-        </div>
-      )}
+      <AdminFeedbackBanner feedback={feedback} onDismiss={clearFeedback} />
 
       {/* 1. Centralized Official Logo & Brand Identity */}
       <form onSubmit={(e) => void saveBrand(e)} className="grid gap-4 rounded-xl border border-border bg-card p-5 lg:grid-cols-12">
@@ -231,7 +253,10 @@ export function BrandingCurrenciesPanel() {
             <input required value={brand.fullLogoUrl} onChange={(e) => setBrand({ ...brand, fullLogoUrl: e.target.value })} className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-xs" />
           </label>
           <div className="sm:col-span-2 flex justify-end">
-            <button type="submit" className="rounded-md bg-[#006B5C] px-4 py-2 text-xs font-semibold text-white">Save Global Branding</button>
+            <button type="submit" disabled={isBusy} className="inline-flex items-center gap-1.5 rounded-md bg-[#006B5C] px-4 py-2 text-xs font-semibold text-white disabled:opacity-60">
+              {busyKey === 'brand:save' && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+              {busyKey === 'brand:save' ? 'Saving Branding...' : 'Save Global Branding'}
+            </button>
           </div>
         </div>
       </form>
@@ -395,7 +420,10 @@ export function BrandingCurrenciesPanel() {
           />
         </label>
         <div className="sm:col-span-2 flex justify-end">
-          <button type="submit" className="rounded-md bg-[#101828] px-4 py-2 text-xs font-semibold text-white">Save Pricing Rules</button>
+          <button type="submit" disabled={isBusy} className="inline-flex items-center gap-1.5 rounded-md bg-[#101828] px-4 py-2 text-xs font-semibold text-white disabled:opacity-60">
+            {busyKey === 'rules:save' && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+            {busyKey === 'rules:save' ? 'Saving Rules...' : 'Save Pricing Rules'}
+          </button>
         </div>
       </form>
     </div>

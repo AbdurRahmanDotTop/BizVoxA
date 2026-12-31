@@ -5,6 +5,7 @@ import {
   Check,
   Copy,
   Edit3,
+  Loader2,
   MessageSquareHeart,
   Plus,
   Power,
@@ -12,6 +13,7 @@ import {
   Tag,
   Trash2,
 } from 'lucide-react';
+import { AdminFeedbackBanner, readApiJson, useAdminAction } from './super-admin/admin-ui';
 import {
   DEFAULT_TAWK_CONFIG,
   PROVIDER_ID_PATTERNS,
@@ -88,66 +90,56 @@ function formFromTag(tag: TrackingTagRecord): FormState {
 export function TrackingTagsAdmin() {
   const [tags, setTags] = useState<TrackingTagRecord[]>([]);
   const [source, setSource] = useState<'database' | 'default_seed'>('default_seed');
-  const [feedback, setFeedback] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [form, setForm] = useState<FormState>(INITIAL_FORM);
   const [copiedPalette, setCopiedPalette] = useState(false);
+  const { busyKey, isBusy, feedback, setFeedback, clearFeedback, runAction } = useAdminAction();
+
+  const fetchTags = useCallback(async () => {
+    const res = await fetch('/api/admin/tracking-tags', { cache: 'no-store' });
+    const body = await readApiJson<{
+      data?: TrackingTagRecord[];
+      source?: 'database' | 'default_seed';
+      note?: string;
+      error?: string;
+    }>(res, 'Could not load tracking tags');
+    setTags(body.data ?? []);
+    setSource(body.source ?? 'default_seed');
+    return body.note;
+  }, []);
 
   const loadTags = useCallback(async () => {
-    setFeedback(null);
-    try {
-      const res = await fetch('/api/admin/tracking-tags', { cache: 'no-store' });
-      const body = (await res.json().catch(() => ({}))) as {
-        data?: TrackingTagRecord[];
-        source?: 'database' | 'default_seed';
-        note?: string;
-        error?: string;
-      };
-      if (!res.ok) {
-        setFeedback(body.error ?? 'Could not load tracking tags.');
-        return;
-      }
-      setTags(body.data ?? []);
-      setSource(body.source ?? 'default_seed');
-      if (body.note) setFeedback(body.note);
-    } catch {
-      setFeedback('Unable to reach /api/admin/tracking-tags.');
-    }
-  }, []);
+    await runAction('refresh', 'Loading tracking tags...', fetchTags, (note) => note ?? 'Tracking tags refreshed.');
+  }, [fetchTags, runAction]);
 
   useEffect(() => {
     let cancelled = false;
     async function init() {
       try {
         const res = await fetch('/api/admin/tracking-tags', { cache: 'no-store' });
-        const body = (await res.json().catch(() => ({}))) as {
+        const body = await readApiJson<{
           data?: TrackingTagRecord[];
           source?: 'database' | 'default_seed';
           note?: string;
           error?: string;
-        };
+        }>(res, 'Could not load tracking tags');
         if (cancelled) return;
-        if (!res.ok) {
-          setFeedback(body.error ?? 'Could not load tracking tags.');
-          return;
-        }
         setTags(body.data ?? []);
         setSource(body.source ?? 'default_seed');
-        if (body.note) setFeedback(body.note);
-      } catch {
-        if (!cancelled) setFeedback('Unable to reach /api/admin/tracking-tags.');
+        if (body.note) setFeedback({ tone: 'warn', text: body.note });
+      } catch (err) {
+        if (!cancelled) setFeedback({ tone: 'err', text: err instanceof Error ? err.message : 'Unable to reach /api/admin/tracking-tags.' });
       }
     }
     void init();
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [setFeedback]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    setFeedback(null);
     const payload = {
       name: form.name,
       provider: form.provider,
@@ -178,53 +170,63 @@ export function TrackingTagsAdmin() {
 
     const url = editingId ? `/api/admin/tracking-tags/${editingId}` : '/api/admin/tracking-tags';
     const method = editingId ? 'PATCH' : 'POST';
-    const res = await fetch(url, {
-      method,
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    if (!res.ok) {
-      setFeedback(body.error ?? 'Save failed. Verify live Supabase migration 083 and container ID format.');
-      return;
-    }
-    setFeedback(editingId ? 'Tracking tag updated.' : 'Tracking tag created.');
-    setEditingId(null);
-    setForm(INITIAL_FORM);
-    await loadTags();
-  }
-
-  async function handleToggleEnabled(tag: TrackingTagRecord) {
-    setFeedback(null);
-    const res = await fetch(`/api/admin/tracking-tags/${tag.id}`, {
-      method: 'PATCH',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ enabled: !tag.enabled }),
-    });
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    if (!res.ok) {
-      setFeedback(body.error ?? 'Could not toggle tag status.');
-      return;
-    }
-    setFeedback(`${tag.container_id} ${!tag.enabled ? 'enabled' : 'disabled'}.`);
-    await loadTags();
-  }
-
-  async function handleDelete(id: string) {
-    setFeedback(null);
-    const res = await fetch(`/api/admin/tracking-tags/${id}`, { method: 'DELETE' });
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    if (!res.ok) {
-      setFeedback(body.error ?? 'Could not delete tag.');
-      return;
-    }
-    setConfirmDeleteId(null);
-    if (editingId === id) {
+    const ok = await runAction(
+      'tag:save',
+      editingId ? `Updating tracking tag "${form.name}"...` : `Creating tracking tag "${form.name}"...`,
+      async () => {
+        const res = await fetch(url, {
+          method,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        await readApiJson(res, 'Save failed. Verify container ID format');
+        await fetchTags();
+        return true;
+      },
+      editingId ? 'Tracking tag updated.' : 'Tracking tag created.'
+    );
+    if (ok) {
       setEditingId(null);
       setForm(INITIAL_FORM);
     }
-    setFeedback('Tracking tag deleted.');
-    await loadTags();
+  }
+
+  async function handleToggleEnabled(tag: TrackingTagRecord) {
+    await runAction(
+      `tag:toggle:${tag.id}`,
+      `${!tag.enabled ? 'Enabling' : 'Disabling'} ${tag.container_id}...`,
+      async () => {
+        const res = await fetch(`/api/admin/tracking-tags/${tag.id}`, {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ enabled: !tag.enabled }),
+        });
+        await readApiJson(res, 'Could not toggle tag status');
+        await fetchTags();
+      },
+      `${tag.container_id} ${!tag.enabled ? 'enabled' : 'disabled'}.`
+    );
+  }
+
+  async function handleDelete(id: string) {
+    const ok = await runAction(
+      `tag:delete:${id}`,
+      'Deleting tracking tag...',
+      async () => {
+        const res = await fetch(`/api/admin/tracking-tags/${id}`, { method: 'DELETE' });
+        await readApiJson(res, 'Could not delete tag');
+        await fetchTags();
+        return true;
+      },
+      'Tracking tag deleted.'
+    );
+    if (ok) {
+      setConfirmDeleteId(null);
+      if (editingId === id) {
+        setEditingId(null);
+        setForm(INITIAL_FORM);
+      }
+    }
   }
 
   async function copyTawkBrandPalette() {
@@ -259,11 +261,9 @@ export function TrackingTagsAdmin() {
         </button>
       </div>
 
-      {feedback && (
-        <div role="status" className="mt-4 rounded-lg border border-border bg-muted/60 px-4 py-2.5 text-sm text-foreground">
-          {feedback}
-        </div>
-      )}
+      <div className="mt-4">
+        <AdminFeedbackBanner feedback={feedback} onDismiss={clearFeedback} />
+      </div>
 
       <div className="mt-6 overflow-x-auto" tabIndex={0} aria-label="Configured tracking tags table">
         <table className="w-full text-left text-sm">
@@ -540,9 +540,11 @@ export function TrackingTagsAdmin() {
           </label>
           <button
             type="submit"
-            className="rounded-lg bg-[#006B5C] px-5 py-2 text-sm font-semibold text-white hover:opacity-95"
+            disabled={isBusy}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#006B5C] px-5 py-2 text-sm font-semibold text-white hover:opacity-95 disabled:opacity-60"
           >
-            {editingId ? 'Save changes' : 'Create tracking tag'}
+            {busyKey === 'tag:save' && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+            {busyKey === 'tag:save' ? 'Saving...' : editingId ? 'Save changes' : 'Create tracking tag'}
           </button>
         </div>
       </form>

@@ -7,6 +7,7 @@ import {
   ExternalLink,
   Eye,
   Landmark,
+  Loader2,
   Pencil,
   Plus,
   RefreshCw,
@@ -17,6 +18,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import { AdminFeedbackBanner, ConfirmActionBar, readApiJson, useAdminAction } from './admin-ui';
 import { GATEWAY_REGISTRY, ALL_PAYMENT_PROVIDERS } from '@/lib/payments/registry';
 import type { PaymentProvider } from '@/lib/payments/adapter';
 import { useGlobalConfig } from '@/components/bizvoxa/global-config-provider';
@@ -114,8 +116,9 @@ export function PlatformGatewaysPanel() {
   const [invoices, setInvoices] = useState<PlatformInvoiceRow[]>([]);
   const [refunds, setRefunds] = useState<PlatformRefundRow[]>([]);
   const [feeRules, setFeeRules] = useState<FeeRuleRow[]>([]);
-  const [feedback, setFeedback] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmDeleteRule, setConfirmDeleteRule] = useState<FeeRuleRow | null>(null);
+  const { busyKey, isBusy, feedback, setFeedback, clearFeedback, runAction } = useAdminAction();
 
   // Payment Approvals filters / sorting / pagination
   const [q, setQ] = useState('');
@@ -295,21 +298,25 @@ export function PlatformGatewaysPanel() {
     const file = e.target.files?.[0];
     if (!file) return;
     setUploadingQr(true);
-    setFeedback(null);
-    const fd = new FormData();
-    fd.append('purpose', 'platform_qr');
-    fd.append('file', file);
-    const res = await fetch('/api/payments/media', { method: 'POST', body: fd });
-    const body = (await res.json().catch(() => ({}))) as { error?: string; path?: string };
-    setUploadingQr(false);
-    if (!res.ok || !body.path) { setFeedback({ tone: 'err', text: body.error ?? 'QR upload failed.' }); return; }
-    setQrStoragePath(body.path);
-    setFeedback({ tone: 'ok', text: 'UPI QR image uploaded securely (PNG/JPEG/WebP verified).' });
+    setFeedback({ tone: 'loading', text: 'Uploading and verifying UPI QR image...' });
+    try {
+      const fd = new FormData();
+      fd.append('purpose', 'platform_qr');
+      fd.append('file', file);
+      const res = await fetch('/api/payments/media', { method: 'POST', body: fd });
+      const body = await readApiJson<{ error?: string; path?: string }>(res, 'QR upload failed');
+      if (!body.path) throw new Error('QR upload did not return a storage path.');
+      setQrStoragePath(body.path);
+      setFeedback({ tone: 'ok', text: 'UPI QR image uploaded securely (PNG/JPEG/WebP verified).' });
+    } catch (err) {
+      setFeedback({ tone: 'err', text: err instanceof Error ? err.message : 'QR upload failed.' });
+    } finally {
+      setUploadingQr(false);
+    }
   }
 
   async function handleSaveGateway(e: React.FormEvent) {
     e.preventDefault();
-    setFeedback(null);
     const publicConfig: Record<string, unknown> = {};
     if (provider === 'upi_qr') {
       publicConfig.vpa = upiVpa.trim();
@@ -328,113 +335,156 @@ export function PlatformGatewaysPanel() {
       publicConfig.instructions = bankInstructions.trim();
     }
 
-    const res = await fetch('/api/admin/platform-gateways', {
-      method: editingGatewayId ? 'PATCH' : 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(
-        editingGatewayId
-          ? {
-              id: editingGatewayId,
-              displayLabel: label,
-              environment: spec.supportsSandbox ? env : 'live',
-              publicConfig,
-              isDefault,
-              ...(keyId ? { keyId } : {}),
-              ...(keySecret ? { keySecret } : {}),
-              ...(webhookSecret ? { webhookSecret } : {}),
-            }
-          : {
-              provider,
-              environment: spec.supportsSandbox ? env : 'live',
-              displayLabel: label,
-              keyId: provider === 'bank_transfer' ? bankAccountNumber.trim() : provider === 'upi_qr' ? upiVpa.trim() : keyId,
-              keySecret: provider === 'bank_transfer' ? bankIfsc.trim() : provider === 'upi_qr' ? upiPayee.trim() : keySecret,
-              webhookSecret,
-              publicConfig,
-              isDefault,
-            }
-      ),
-    });
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    if (!res.ok) {
-      setFeedback({ tone: 'err', text: body.error ?? 'Could not save platform gateway.' });
-      return;
-    }
-    setFeedback({ tone: 'ok', text: `Platform gateway "${spec.name}" ${editingGatewayId ? 'updated' : 'saved'} cleanly.` });
-    resetGatewayForm();
-    await load();
+    const ok = await runAction(
+      'gw:save',
+      editingGatewayId ? `Updating platform gateway "${spec.name}"...` : `Saving platform gateway "${spec.name}"...`,
+      async () => {
+        const res = await fetch('/api/admin/platform-gateways', {
+          method: editingGatewayId ? 'PATCH' : 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(
+            editingGatewayId
+              ? {
+                  id: editingGatewayId,
+                  displayLabel: label,
+                  environment: spec.supportsSandbox ? env : 'live',
+                  publicConfig,
+                  isDefault,
+                  ...(keyId ? { keyId } : {}),
+                  ...(keySecret ? { keySecret } : {}),
+                  ...(webhookSecret ? { webhookSecret } : {}),
+                }
+              : {
+                  provider,
+                  environment: spec.supportsSandbox ? env : 'live',
+                  displayLabel: label,
+                  keyId: provider === 'bank_transfer' ? bankAccountNumber.trim() : provider === 'upi_qr' ? upiVpa.trim() : keyId,
+                  keySecret: provider === 'bank_transfer' ? bankIfsc.trim() : provider === 'upi_qr' ? upiPayee.trim() : keySecret,
+                  webhookSecret,
+                  publicConfig,
+                  isDefault,
+                }
+          ),
+        });
+        await readApiJson(res, 'Could not save platform gateway');
+        await load();
+        return true;
+      },
+      `Platform gateway "${spec.name}" ${editingGatewayId ? 'updated' : 'saved'} cleanly.`
+    );
+    if (ok) resetGatewayForm();
   }
 
   async function toggleGateway(g: PlatformGatewayRow, patch: { isActive?: boolean; isDefault?: boolean }) {
-    setFeedback(null);
-    const res = await fetch('/api/admin/platform-gateways', {
-      method: 'PATCH',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id: g.id, ...patch }),
-    });
-    if (res.ok) {
-      setFeedback({ tone: 'ok', text: `Updated ${g.display_label}.` });
-      await load();
-    }
+    await runAction(
+      `gw:toggle:${g.id}`,
+      patch.isDefault ? `Setting ${g.display_label} as default...` : `Updating ${g.display_label}...`,
+      async () => {
+        const res = await fetch('/api/admin/platform-gateways', {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ id: g.id, ...patch }),
+        });
+        await readApiJson(res, 'Could not update gateway');
+        await load();
+      },
+      `Updated ${g.display_label}.`
+    );
   }
 
   async function deleteGateway(id: string) {
-    const res = await fetch(`/api/admin/platform-gateways?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
-    setConfirmDeleteId(null);
-    if (res.ok) { setFeedback({ tone: 'ok', text: 'Platform gateway removed.' }); await load(); }
+    const ok = await runAction(
+      `gw:delete:${id}`,
+      'Removing platform gateway...',
+      async () => {
+        const res = await fetch(`/api/admin/platform-gateways?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
+        await readApiJson(res, 'Could not delete gateway');
+        await load();
+        return true;
+      },
+      'Platform gateway removed.'
+    );
+    if (ok) setConfirmDeleteId(null);
   }
 
   async function handleCreateInvoice(e: React.FormEvent) {
     e.preventDefault();
-    setFeedback(null);
     const minor = toMinorUnits(invAmountMajor || '0', invCurrency, currencies);
     if (minor <= 0) { setFeedback({ tone: 'err', text: 'Amount must be greater than zero.' }); return; }
-    const res = await fetch('/api/admin/platform-revenue', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        kind: 'platform_invoice',
-        tenantId: invTenantId,
-        provider: invProvider,
-        purpose: invPurpose,
-        planId: invPlanId || undefined,
-        billingInterval: invInterval,
-        isActivationPayment: invIsActivation,
-        amountMinor: minor,
-        currency: invCurrency.toUpperCase(),
-        offlineReferenceNote: invNote || undefined,
-      }),
-    });
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    if (!res.ok) { setFeedback({ tone: 'err', text: body.error ?? 'Could not create payment approval record.' }); return; }
-    setInvAmountMajor(''); setInvNote('');
-    setFeedback({ tone: 'ok', text: 'Payment approval / invoice record created.' });
-    await load();
+    const ok = await runAction(
+      'inv:create',
+      'Creating payment approval request & invoice...',
+      async () => {
+        const res = await fetch('/api/admin/platform-revenue', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            kind: 'platform_invoice',
+            tenantId: invTenantId,
+            provider: invProvider,
+            purpose: invPurpose,
+            planId: invPlanId || undefined,
+            billingInterval: invInterval,
+            isActivationPayment: invIsActivation,
+            amountMinor: minor,
+            currency: invCurrency.toUpperCase(),
+            offlineReferenceNote: invNote || undefined,
+          }),
+        });
+        await readApiJson(res, 'Could not create payment approval record');
+        await load();
+        return true;
+      },
+      'Payment approval / invoice record created.'
+    );
+    if (ok) { setInvAmountMajor(''); setInvNote(''); }
   }
 
   async function handleSaveRule(e: React.FormEvent) {
     e.preventDefault();
-    setFeedback(null);
-    const res = await fetch('/api/admin/platform-revenue', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        kind: 'fee_rule',
-        code: ruleCode,
-        name: ruleName,
-        revenueStream: ruleStream,
-        feeType: ruleType,
-        feeValue: Number(ruleValue || '0'),
-        currency: defaultCurrency,
-        isActive: ruleActive,
-        notes: ruleNotes,
-      }),
-    });
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    if (!res.ok) { setFeedback({ tone: 'err', text: body.error ?? 'Could not save fee rule.' }); return; }
-    setRuleCode(''); setRuleName(''); setRuleValue('0'); setRuleNotes('');
-    setFeedback({ tone: 'ok', text: 'Platform fee/commission rule saved.' });
-    await load();
+    const ok = await runAction(
+      'rule:save',
+      `Saving fee rule "${ruleName}"...`,
+      async () => {
+        const res = await fetch('/api/admin/platform-revenue', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            kind: 'fee_rule',
+            code: ruleCode,
+            name: ruleName,
+            revenueStream: ruleStream,
+            feeType: ruleType,
+            feeValue: Number(ruleValue || '0'),
+            currency: defaultCurrency,
+            isActive: ruleActive,
+            notes: ruleNotes,
+          }),
+        });
+        await readApiJson(res, 'Could not save fee rule');
+        await load();
+        return true;
+      },
+      `Platform fee/commission rule "${ruleName}" saved.`
+    );
+    if (ok) { setRuleCode(''); setRuleName(''); setRuleValue('0'); setRuleNotes(''); }
+  }
+
+  async function confirmDeleteRuleAction() {
+    if (!confirmDeleteRule) return;
+    const rule = confirmDeleteRule;
+    const ok = await runAction(
+      `rule:delete:${rule.id}`,
+      `Deleting fee rule "${rule.name}"...`,
+      async () => {
+        const res = await fetch(`/api/admin/platform-revenue?feeRuleId=${encodeURIComponent(rule.id)}`, { method: 'DELETE' });
+        await readApiJson(res, 'Could not delete fee rule');
+        await load();
+        return true;
+      },
+      `Fee rule "${rule.name}" deleted.`
+    );
+    if (ok) setConfirmDeleteRule(null);
   }
 
   async function handleIntentAction(intentId: string, action: 'verify_offline' | 'reject_offline' | 'refund') {
@@ -443,56 +493,80 @@ export function PlatformGatewaysPanel() {
       setFeedback({ tone: 'err', text: 'Enter a verification remark / rejection reason (min 3 characters).' });
       return;
     }
-    const res = await fetch('/api/admin/platform-revenue', {
-      method: 'PATCH',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ intentId, action, reason }),
-    });
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    if (!res.ok) { setFeedback({ tone: 'err', text: body.error ?? 'Action failed.' }); return; }
-    setFeedback({ tone: 'ok', text: `Payment action "${action}" completed and logged in audit trail.` });
-    if (viewIntent?.id === intentId) setViewIntent(null);
-    await load();
+    const labelMap = {
+      verify_offline: 'Approving payment and activating plan...',
+      reject_offline: 'Rejecting payment and recording reason...',
+      refund: 'Creating refund request...',
+    };
+    const ok = await runAction(
+      `intent:${action}:${intentId}`,
+      labelMap[action],
+      async () => {
+        const res = await fetch('/api/admin/platform-revenue', {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ intentId, action, reason }),
+        });
+        await readApiJson(res, 'Action failed');
+        await load();
+        return true;
+      },
+      `Payment action "${action}" completed and logged in audit trail.`
+    );
+    if (ok && viewIntent?.id === intentId) setViewIntent(null);
   }
 
   async function handleEditIntentSave(e: React.FormEvent) {
     e.preventDefault();
     if (!editIntent) return;
-    setFeedback(null);
     const minor = editIntentAmount ? toMinorUnits(editIntentAmount, editIntent.currency, currencies) : undefined;
-    const res = await fetch('/api/admin/platform-revenue', {
-      method: 'PATCH',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        intentId: editIntent.id,
-        action: 'edit',
-        offlineReferenceNote: editIntentRef,
-        rejectionReason: editIntentReason || undefined,
-        amountMinor: minor && minor > 0 ? minor : undefined,
-        status: editIntentStatus || undefined,
-        reason: 'Updated by Super Admin',
-      }),
-    });
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    if (!res.ok) { setFeedback({ tone: 'err', text: body.error ?? 'Could not update payment record.' }); return; }
-    setEditIntent(null);
-    setFeedback({ tone: 'ok', text: 'Payment record updated & logged in audit trail.' });
-    await load();
+    const ok = await runAction(
+      'intent:edit',
+      'Saving payment record changes...',
+      async () => {
+        const res = await fetch('/api/admin/platform-revenue', {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            intentId: editIntent.id,
+            action: 'edit',
+            offlineReferenceNote: editIntentRef,
+            rejectionReason: editIntentReason || undefined,
+            amountMinor: minor && minor > 0 ? minor : undefined,
+            status: editIntentStatus || undefined,
+            reason: 'Updated by Super Admin',
+          }),
+        });
+        await readApiJson(res, 'Could not update payment record');
+        await load();
+        return true;
+      },
+      'Payment record updated & logged in audit trail.'
+    );
+    if (ok) setEditIntent(null);
   }
 
   async function handleDeleteIntent() {
     if (!deleteIntentTarget) return;
-    setFeedback(null);
-    const res = await fetch(
-      `/api/admin/platform-revenue?id=${encodeURIComponent(deleteIntentTarget.id)}&force=${forceDeletePaid ? 'true' : 'false'}`,
-      { method: 'DELETE' }
+    const target = deleteIntentTarget;
+    const ok = await runAction(
+      `intent:delete:${target.id}`,
+      'Deleting payment verification record...',
+      async () => {
+        const res = await fetch(
+          `/api/admin/platform-revenue?id=${encodeURIComponent(target.id)}&force=${forceDeletePaid ? 'true' : 'false'}`,
+          { method: 'DELETE' }
+        );
+        await readApiJson(res, 'Could not delete payment record');
+        await load();
+        return true;
+      },
+      'Payment verification record deleted cleanly.'
     );
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    if (!res.ok) { setFeedback({ tone: 'err', text: body.error ?? 'Could not delete payment record.' }); return; }
-    setDeleteIntentTarget(null);
-    setForceDeletePaid(false);
-    setFeedback({ tone: 'ok', text: 'Payment verification record deleted cleanly.' });
-    await load();
+    if (ok) {
+      setDeleteIntentTarget(null);
+      setForceDeletePaid(false);
+    }
   }
 
   const totalPages = Math.max(1, Math.ceil(intentsTotal / limit));
@@ -527,18 +601,7 @@ export function PlatformGatewaysPanel() {
         </p>
       </div>
 
-      {feedback && (
-        <div
-          role={feedback.tone === 'err' ? 'alert' : 'status'}
-          className={`rounded-lg border px-4 py-2.5 text-sm font-medium ${
-            feedback.tone === 'ok'
-              ? 'border-[#006B5C]/40 bg-[#E6F4EE] text-[#00382E]'
-              : 'border-[#BA1A1A]/40 bg-[#FFEDE9] text-[#5D1807]'
-          }`}
-        >
-          {feedback.text}
-        </div>
-      )}
+      <AdminFeedbackBanner feedback={feedback} onDismiss={clearFeedback} />
 
       {/* KPI Strip */}
       <div className="grid gap-4 sm:grid-cols-4">
@@ -1046,15 +1109,57 @@ export function PlatformGatewaysPanel() {
           <input type="number" min={0} value={ruleValue} onChange={(e) => setRuleValue(e.target.value)} placeholder="Value (0 = placeholder)" className="rounded-md border border-border bg-background px-3 py-1.5 font-mono text-xs" />
           <label className="flex items-center gap-1.5 text-xs"><input type="checkbox" checked={ruleActive} onChange={(e) => setRuleActive(e.target.checked)} />Active rule</label>
           <input value={ruleNotes} onChange={(e) => setRuleNotes(e.target.value)} placeholder="Notes / approval reference" className="sm:col-span-2 rounded-md border border-border bg-background px-3 py-1.5 text-xs" />
-          <button type="submit" className="sm:col-span-2 rounded-md bg-[#006B5C] px-4 py-2 text-xs font-semibold text-white">Save Fee Rule</button>
+          <button type="submit" disabled={isBusy} className="sm:col-span-2 inline-flex items-center justify-center gap-1.5 rounded-md bg-[#006B5C] px-4 py-2 text-xs font-semibold text-white disabled:opacity-60">
+            {busyKey === 'rule:save' && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+            {busyKey === 'rule:save' ? 'Saving Fee Rule...' : 'Save Fee Rule'}
+          </button>
+          {confirmDeleteRule && (
+            <div className="sm:col-span-2">
+              <ConfirmActionBar
+                title={`Delete Fee Rule: ${confirmDeleteRule.name}`}
+                description={`Remove rule "${confirmDeleteRule.code}" from platform fee definitions.`}
+                busy={busyKey === `rule:delete:${confirmDeleteRule.id}`}
+                onConfirm={() => void confirmDeleteRuleAction()}
+                onCancel={() => setConfirmDeleteRule(null)}
+              />
+            </div>
+          )}
           <ul className="sm:col-span-2 mt-2 divide-y divide-border text-xs">
             {feeRules.map((r) => (
-              <li key={r.id} className="flex items-center justify-between py-2">
+              <li key={r.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
                 <div>
                   <p className="font-semibold">{r.name}</p>
                   <p className="font-mono text-[11px] text-muted-foreground">{r.code} · {r.revenue_stream} · {r.fee_type === 'percent_bps' ? `${(r.fee_value / 100).toFixed(2)}%` : `${r.currency} ${(r.fee_value / 100).toFixed(2)}`}</p>
                 </div>
-                <StatusPill status={r.is_active ? 'active' : 'disabled'} />
+                <div className="flex items-center gap-1.5">
+                  <StatusPill status={r.is_active ? 'active' : 'disabled'} />
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    aria-label={`Edit fee rule ${r.code}`}
+                    onClick={() => {
+                      setRuleCode(r.code);
+                      setRuleName(r.name);
+                      setRuleStream(r.revenue_stream as typeof ruleStream);
+                      setRuleType(r.fee_type);
+                      setRuleValue(String(r.fee_value));
+                      setRuleActive(r.is_active);
+                      setRuleNotes(r.notes ?? '');
+                    }}
+                    className="rounded border border-border p-1 hover:bg-muted"
+                  >
+                    <Pencil className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    aria-label={`Delete fee rule ${r.code}`}
+                    onClick={() => setConfirmDeleteRule(r)}
+                    className="rounded border border-border p-1 text-[#BA1A1A] hover:bg-muted"
+                  >
+                    <Trash2 className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                </div>
               </li>
             ))}
           </ul>

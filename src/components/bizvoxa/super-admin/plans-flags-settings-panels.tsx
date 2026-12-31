@@ -1,10 +1,11 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { CreditCard, Flag, Pencil, Plus, RefreshCw, Settings, Trash2 } from 'lucide-react';
+import { CreditCard, Flag, Loader2, Pencil, Plus, RefreshCw, Settings, Trash2, X } from 'lucide-react';
 import { useGlobalConfig } from '@/components/bizvoxa/global-config-provider';
 import { CurrencySelector } from '@/components/bizvoxa/currency-selector';
 import { fromMinorUnits, toMinorUnits } from '@/lib/currency/global';
+import { AdminFeedbackBanner, ConfirmActionBar, readApiJson, useAdminAction } from './admin-ui';
 import { StatusPill, type TenantRow } from './types';
 
 interface PlanPriceRow {
@@ -31,6 +32,7 @@ interface PlanRow {
 
 interface SubscriptionRow {
   id: string;
+  plan_id?: string;
   tenantName: string;
   planName: string;
   status: string;
@@ -43,7 +45,8 @@ export function PlansPanel() {
   const [planPrices, setPlanPrices] = useState<PlanPriceRow[]>([]);
   const [subs, setSubs] = useState<SubscriptionRow[]>([]);
   const [tenants, setTenants] = useState<TenantRow[]>([]);
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const [initialLoading, setInitialLoading] = useState(true);
+  const { busyKey, isBusy, feedback, setFeedback, clearFeedback, runAction } = useAdminAction();
 
   const [code, setCode] = useState('');
   const [name, setName] = useState('');
@@ -61,83 +64,115 @@ export function PlansPanel() {
   const [editCustomQuote, setEditCustomQuote] = useState(false);
   const [editPublic, setEditPublic] = useState(true);
   const [editActive, setEditActive] = useState(true);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmDeletePlan, setConfirmDeletePlan] = useState<PlanRow | null>(null);
 
+  // Assign subscription
   const [subTenantId, setSubTenantId] = useState('');
   const [subPlanId, setSubPlanId] = useState('');
   const [subInterval, setSubInterval] = useState('monthly');
 
-  const load = useCallback(async () => {
+  // Edit / delete subscription
+  const [editSub, setEditSub] = useState<SubscriptionRow | null>(null);
+  const [editSubPlanId, setEditSubPlanId] = useState('');
+  const [editSubInterval, setEditSubInterval] = useState('monthly');
+  const [editSubStatus, setEditSubStatus] = useState('active');
+  const [confirmDeleteSub, setConfirmDeleteSub] = useState<SubscriptionRow | null>(null);
+
+  const fetchAll = useCallback(async () => {
     const [pRes, ppRes, tRes] = await Promise.all([
       fetch('/api/admin/plans', { cache: 'no-store' }),
       fetch('/api/admin/plan-prices', { cache: 'no-store' }),
       fetch('/api/admin/tenants', { cache: 'no-store' }),
     ]);
-    if (pRes.ok) {
-      const b = (await pRes.json()) as { data?: PlanRow[]; subscriptions?: SubscriptionRow[] };
-      setPlans(b.data ?? []);
-      setSubs(b.subscriptions ?? []);
-    }
-    if (ppRes.ok) {
-      setPlanPrices(((await ppRes.json()) as { data?: PlanPriceRow[] }).data ?? []);
-    }
-    if (tRes.ok) setTenants(((await tRes.json()) as { data?: TenantRow[] }).data ?? []);
+    const pBody = await readApiJson<{ data?: PlanRow[]; subscriptions?: SubscriptionRow[]; error?: string }>(pRes, 'Could not load plans');
+    const ppBody = await readApiJson<{ data?: PlanPriceRow[]; error?: string }>(ppRes, 'Could not load currency prices');
+    const tBody = await readApiJson<{ data?: TenantRow[]; error?: string }>(tRes, 'Could not load companies');
+    setPlans(pBody.data ?? []);
+    setSubs(pBody.subscriptions ?? []);
+    setPlanPrices(ppBody.data ?? []);
+    setTenants(tBody.data ?? []);
+    return (pBody.data ?? []).length;
   }, []);
+
+  const load = useCallback(async () => {
+    await runAction('refresh', 'Loading plans and subscriptions...', fetchAll, (n) => `Loaded ${n} subscription plans.`);
+  }, [fetchAll, runAction]);
 
   useEffect(() => {
     let cancelled = false;
     async function init() {
-      const [pRes, ppRes, tRes] = await Promise.all([
-        fetch('/api/admin/plans', { cache: 'no-store' }),
-        fetch('/api/admin/plan-prices', { cache: 'no-store' }),
-        fetch('/api/admin/tenants', { cache: 'no-store' }),
-      ]);
-      if (cancelled) return;
-      if (pRes.ok) {
-        const b = (await pRes.json()) as { data?: PlanRow[]; subscriptions?: SubscriptionRow[] };
-        setPlans(b.data ?? []);
-        setSubs(b.subscriptions ?? []);
+      try {
+        const [pRes, ppRes, tRes] = await Promise.all([
+          fetch('/api/admin/plans', { cache: 'no-store' }),
+          fetch('/api/admin/plan-prices', { cache: 'no-store' }),
+          fetch('/api/admin/tenants', { cache: 'no-store' }),
+        ]);
+        if (cancelled) return;
+        const pBody = await readApiJson<{ data?: PlanRow[]; subscriptions?: SubscriptionRow[]; error?: string }>(pRes, 'Could not load plans');
+        const ppBody = await readApiJson<{ data?: PlanPriceRow[]; error?: string }>(ppRes, 'Could not load currency prices');
+        const tBody = await readApiJson<{ data?: TenantRow[]; error?: string }>(tRes, 'Could not load companies');
+        if (!cancelled) {
+          setPlans(pBody.data ?? []);
+          setSubs(pBody.subscriptions ?? []);
+          setPlanPrices(ppBody.data ?? []);
+          setTenants(tBody.data ?? []);
+        }
+      } catch (err) {
+        if (!cancelled) setFeedback({ tone: 'err', text: err instanceof Error ? err.message : 'Failed to load plans.' });
+      } finally {
+        if (!cancelled) setInitialLoading(false);
       }
-      if (ppRes.ok) {
-        setPlanPrices(((await ppRes.json()) as { data?: PlanPriceRow[] }).data ?? []);
-      }
-      if (tRes.ok) setTenants(((await tRes.json()) as { data?: TenantRow[] }).data ?? []);
     }
     void init();
     return () => { cancelled = true; };
-  }, []);
+  }, [setFeedback]);
 
   async function savePlan(e: React.FormEvent) {
     e.preventDefault();
-    setFeedback(null);
-    const res = await fetch('/api/admin/plans', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        code,
-        name,
-        monthlyPriceMinor: monthlyInr.trim() ? toMinorUnits(monthlyInr, createCurrency, currencies) : null,
-        annualPriceMinor: annualInr.trim() ? toMinorUnits(annualInr, createCurrency, currencies) : null,
-        currency: createCurrency,
-      }),
-    });
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    if (!res.ok) {
-      setFeedback(body.error ?? 'Could not create plan.');
-      return;
+    const ok = await runAction(
+      'plan:create',
+      `Creating plan "${name}"...`,
+      async () => {
+        const res = await fetch('/api/admin/plans', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            code,
+            name,
+            monthlyPriceMinor: monthlyInr.trim() ? toMinorUnits(monthlyInr, createCurrency, currencies) : null,
+            annualPriceMinor: annualInr.trim() ? toMinorUnits(annualInr, createCurrency, currencies) : null,
+            currency: createCurrency,
+          }),
+        });
+        await readApiJson(res, 'Could not create plan');
+        await fetchAll();
+        return true;
+      },
+      `Plan "${name}" created with ${createCurrency} currency.`
+    );
+    if (ok) {
+      setCode('');
+      setName('');
+      setMonthlyInr('');
+      setAnnualInr('');
     }
-    setCode(''); setName(''); setMonthlyInr(''); setAnnualInr('');
-    setFeedback(`Plan created with ${createCurrency} currency.`);
-    await load();
   }
 
   async function togglePlanActive(p: PlanRow) {
-    const res = await fetch(`/api/admin/plans/${p.id}`, {
-      method: 'PATCH',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ isActive: !p.is_active }),
-    });
-    if (res.ok) { setFeedback(`Plan ${p.name} updated.`); await load(); }
+    await runAction(
+      `plan:toggle:${p.id}`,
+      `${p.is_active ? 'Deactivating' : 'Activating'} plan "${p.name}"...`,
+      async () => {
+        const res = await fetch(`/api/admin/plans/${p.id}`, {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ isActive: !p.is_active }),
+        });
+        await readApiJson(res, 'Could not update plan status');
+        await fetchAll();
+      },
+      `Plan "${p.name}" ${p.is_active ? 'deactivated' : 'activated'}.`
+    );
   }
 
   function loadCurrencyPricesIntoForm(plan: PlanRow, curCode: string) {
@@ -162,80 +197,172 @@ export function PlansPanel() {
   async function saveEditedPlan(e: React.FormEvent) {
     e.preventDefault();
     if (!editingId) return;
-    setFeedback(null);
     const mMinor = editMonthly.trim() === '' ? null : toMinorUnits(editMonthly, editCurrency, currencies);
     const aMinor = editAnnual.trim() === '' ? null : toMinorUnits(editAnnual, editCurrency, currencies);
-
-    const [metaRes, priceRes] = await Promise.all([
-      fetch(`/api/admin/plans/${editingId}`, {
-        method: 'PATCH',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          name: editName,
-          description: editDesc,
-          isCustomQuote: editCustomQuote,
-          isPublic: editPublic,
-          isActive: editActive,
-        }),
-      }),
-      fetch('/api/admin/plan-prices', {
-        method: 'PUT',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          planId: editingId,
-          currencyCode: editCurrency,
-          monthlyPriceMinor: mMinor,
-          annualPriceMinor: aMinor,
-          isActive: true,
-        }),
-      }),
-    ]);
-
-    if (!metaRes.ok || !priceRes.ok) {
-      setFeedback('Could not update plan metadata or currency pricing.');
-      return;
-    }
-    setEditingId(null);
-    setFeedback(`Saved ${editCurrency} pricing for ${editName} — live on /pricing & / homepage!`);
-    await load();
+    const ok = await runAction(
+      'plan:edit',
+      `Saving ${editCurrency} pricing for "${editName}"...`,
+      async () => {
+        const [metaRes, priceRes] = await Promise.all([
+          fetch(`/api/admin/plans/${editingId}`, {
+            method: 'PATCH',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              name: editName,
+              description: editDesc,
+              isCustomQuote: editCustomQuote,
+              isPublic: editPublic,
+              isActive: editActive,
+            }),
+          }),
+          fetch('/api/admin/plan-prices', {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              planId: editingId,
+              currencyCode: editCurrency,
+              monthlyPriceMinor: mMinor,
+              annualPriceMinor: aMinor,
+              isActive: true,
+            }),
+          }),
+        ]);
+        await readApiJson(metaRes, 'Could not update plan metadata');
+        await readApiJson(priceRes, 'Could not update plan currency pricing');
+        await fetchAll();
+        return true;
+      },
+      `Saved ${editCurrency} pricing for "${editName}" — live on /pricing & /!`
+    );
+    if (ok) setEditingId(null);
   }
 
-  async function deletePlan(id: string) {
-    setFeedback(null);
-    const res = await fetch(`/api/admin/plans/${id}`, { method: 'DELETE' });
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    setConfirmDeleteId(null);
-    if (!res.ok) { setFeedback(body.error ?? 'Could not delete plan.'); return; }
-    setFeedback('Plan deleted.');
-    await load();
+  async function confirmDeletePlanAction() {
+    if (!confirmDeletePlan) return;
+    const target = confirmDeletePlan;
+    const ok = await runAction(
+      `plan:delete:${target.id}`,
+      `Deleting plan "${target.name}"...`,
+      async () => {
+        const res = await fetch(`/api/admin/plans/${target.id}`, { method: 'DELETE' });
+        await readApiJson(res, 'Could not delete plan');
+        await fetchAll();
+        return true;
+      },
+      `Plan "${target.name}" deleted cleanly.`
+    );
+    if (ok) setConfirmDeletePlan(null);
   }
 
   async function assignSub(e: React.FormEvent) {
     e.preventDefault();
-    const res = await fetch('/api/admin/subscriptions', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ tenantId: subTenantId, planId: subPlanId, billingInterval: subInterval, status: 'active' }),
-    });
-    if (res.ok) { setFeedback('Subscription assigned.'); await load(); }
+    const ok = await runAction(
+      'sub:create',
+      'Assigning subscription to company...',
+      async () => {
+        const res = await fetch('/api/admin/subscriptions', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ tenantId: subTenantId, planId: subPlanId, billingInterval: subInterval, status: 'active' }),
+        });
+        await readApiJson(res, 'Could not assign subscription');
+        await fetchAll();
+        return true;
+      },
+      'Subscription assigned successfully.'
+    );
+    if (ok) {
+      setSubTenantId('');
+      setSubPlanId('');
+    }
   }
 
   async function updateSubStatus(id: string, status: string) {
-    const res = await fetch('/api/admin/subscriptions', {
-      method: 'PATCH',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id, status }),
-    });
-    if (res.ok) { setFeedback(`Subscription marked ${status}.`); await load(); }
+    await runAction(
+      `sub:status:${id}`,
+      `Updating subscription status to ${status}...`,
+      async () => {
+        const res = await fetch('/api/admin/subscriptions', {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ id, status }),
+        });
+        await readApiJson(res, 'Could not update subscription status');
+        await fetchAll();
+      },
+      `Subscription marked ${status}.`
+    );
+  }
+
+  async function saveEditedSub(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editSub) return;
+    const ok = await runAction(
+      'sub:edit',
+      `Updating subscription for ${editSub.tenantName}...`,
+      async () => {
+        const res = await fetch('/api/admin/subscriptions', {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            id: editSub.id,
+            planId: editSubPlanId || undefined,
+            billingInterval: editSubInterval,
+            status: editSubStatus,
+          }),
+        });
+        await readApiJson(res, 'Could not update subscription');
+        await fetchAll();
+        return true;
+      },
+      `Subscription for ${editSub.tenantName} updated.`
+    );
+    if (ok) setEditSub(null);
+  }
+
+  async function confirmDeleteSubAction() {
+    if (!confirmDeleteSub) return;
+    const target = confirmDeleteSub;
+    const ok = await runAction(
+      `sub:delete:${target.id}`,
+      `Deleting subscription for ${target.tenantName}...`,
+      async () => {
+        const res = await fetch(`/api/admin/subscriptions?id=${encodeURIComponent(target.id)}`, { method: 'DELETE' });
+        await readApiJson(res, 'Could not delete subscription');
+        await fetchAll();
+        return true;
+      },
+      `Subscription for ${target.tenantName} deleted.`
+    );
+    if (ok) setConfirmDeleteSub(null);
   }
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <h2 className="flex items-center gap-2 text-lg font-bold"><CreditCard className="h-5 w-5 text-[#006B5C]" />Plans, Pricing &amp; Subscriptions</h2>
-        <button type="button" onClick={() => void load()} className="inline-flex items-center gap-1 rounded-lg border border-border bg-card px-3 py-1.5 text-xs"><RefreshCw className="h-3.5 w-3.5" />Refresh</button>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="flex items-center gap-2 text-lg font-bold">
+          <CreditCard className="h-5 w-5 text-[#006B5C]" aria-hidden="true" />
+          Plans, Pricing &amp; Subscriptions (Full CRUD)
+        </h2>
+        <button
+          type="button"
+          disabled={isBusy}
+          onClick={() => void load()}
+          className="inline-flex items-center gap-1 rounded-lg border border-border bg-card px-3 py-1.5 text-xs hover:bg-muted disabled:opacity-60"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${busyKey === 'refresh' ? 'animate-spin' : ''}`} aria-hidden="true" />
+          {busyKey === 'refresh' ? 'Refreshing...' : 'Refresh'}
+        </button>
       </div>
-      {feedback && <div role="status" className="rounded-lg border border-border bg-muted/60 px-4 py-2 text-sm">{feedback}</div>}
+
+      <AdminFeedbackBanner feedback={feedback} onDismiss={clearFeedback} />
+
+      {initialLoading && (
+        <div className="flex items-center gap-2 rounded-xl border border-border bg-card p-5 text-sm text-muted-foreground">
+          <Loader2 className="h-4 w-4 animate-spin text-[#006B5C]" aria-hidden="true" />
+          Loading plans &amp; subscriptions...
+        </div>
+      )}
 
       <div className="overflow-x-auto rounded-xl border border-border bg-card" tabIndex={0} aria-label="Plans catalog table">
         <table className="w-full text-left text-sm">
@@ -251,22 +378,15 @@ export function PlansPanel() {
                 <td className="px-4 py-2.5"><StatusPill status={p.is_active ? 'active' : 'disabled'} /></td>
                 <td className="px-4 py-2.5">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <button type="button" onClick={() => startEditPlan(p)} className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs hover:bg-muted">
+                    <button type="button" disabled={isBusy} onClick={() => startEditPlan(p)} className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-60">
                       <Pencil className="h-3 w-3" aria-hidden="true" />Edit
                     </button>
-                    <button type="button" onClick={() => void togglePlanActive(p)} className="rounded border border-border px-2 py-1 text-xs hover:bg-muted">
-                      {p.is_active ? 'Deactivate' : 'Activate'}
+                    <button type="button" disabled={isBusy} onClick={() => void togglePlanActive(p)} className="rounded border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-60">
+                      {busyKey === `plan:toggle:${p.id}` ? 'Updating...' : p.is_active ? 'Deactivate' : 'Activate'}
                     </button>
-                    {confirmDeleteId === p.id ? (
-                      <span className="inline-flex items-center gap-1">
-                        <button type="button" onClick={() => void deletePlan(p.id)} className="rounded bg-[#BA1A1A] px-2 py-1 text-xs text-white">Confirm</button>
-                        <button type="button" onClick={() => setConfirmDeleteId(null)} className="rounded border border-border px-2 py-1 text-xs">Cancel</button>
-                      </span>
-                    ) : (
-                      <button type="button" aria-label={`Delete plan ${p.name}`} onClick={() => setConfirmDeleteId(p.id)} className="rounded border border-border p-1 text-[#BA1A1A] hover:bg-muted">
-                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      </button>
-                    )}
+                    <button type="button" disabled={isBusy} aria-label={`Delete plan ${p.name}`} onClick={() => setConfirmDeletePlan(p)} className="rounded border border-border p-1 text-[#BA1A1A] hover:bg-muted disabled:opacity-60">
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
                   </div>
                 </td>
               </tr>
@@ -274,6 +394,17 @@ export function PlansPanel() {
           </tbody>
         </table>
       </div>
+
+      {confirmDeletePlan && (
+        <ConfirmActionBar
+          title={`Delete Plan: ${confirmDeletePlan.name}`}
+          description="Ensure no active customer subscriptions rely on this plan before deleting."
+          confirmLabel="Delete Plan"
+          busy={busyKey === `plan:delete:${confirmDeletePlan.id}`}
+          onConfirm={() => void confirmDeletePlanAction()}
+          onCancel={() => setConfirmDeletePlan(null)}
+        />
+      )}
 
       {editingId && (
         <form onSubmit={(e) => void saveEditedPlan(e)} className="grid gap-3 rounded-xl border-2 border-[#006B5C]/40 bg-card p-5 sm:grid-cols-2 lg:grid-cols-3">
@@ -319,7 +450,10 @@ export function PlansPanel() {
             </div>
             <div className="flex gap-2">
               <button type="button" onClick={() => setEditingId(null)} className="rounded-md border border-border px-4 py-2 text-xs font-semibold">Cancel</button>
-              <button type="submit" className="rounded-md bg-[#006B5C] px-4 py-2 text-xs font-semibold text-white">Save Live Changes</button>
+              <button type="submit" disabled={isBusy} className="inline-flex items-center gap-1.5 rounded-md bg-[#006B5C] px-4 py-2 text-xs font-semibold text-white disabled:opacity-60">
+                {busyKey === 'plan:edit' && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+                {busyKey === 'plan:edit' ? 'Saving...' : 'Save Live Changes'}
+              </button>
             </div>
           </div>
         </form>
@@ -327,7 +461,7 @@ export function PlansPanel() {
 
       <div className="grid gap-6 lg:grid-cols-2">
         <form onSubmit={(e) => void savePlan(e)} className="grid gap-3 rounded-xl border border-border bg-card p-5 sm:grid-cols-2">
-          <h3 className="sm:col-span-2 flex items-center gap-1.5 text-sm font-bold"><Plus className="h-4 w-4 text-[#006B5C]" />Create New Plan</h3>
+          <h3 className="sm:col-span-2 flex items-center gap-1.5 text-sm font-bold"><Plus className="h-4 w-4 text-[#006B5C]" aria-hidden="true" />Create New Plan</h3>
           <input required value={code} onChange={(e) => setCode(e.target.value.toLowerCase())} placeholder="code (e.g. pro-plus)" className="rounded-md border border-border bg-background px-3 py-2 font-mono text-sm" />
           <input required value={name} onChange={(e) => setName(e.target.value)} placeholder="Plan Name" className="rounded-md border border-border bg-background px-3 py-2 text-sm" />
           <div className="sm:col-span-2">
@@ -340,11 +474,14 @@ export function PlansPanel() {
           </div>
           <input type="number" step="0.01" value={monthlyInr} onChange={(e) => setMonthlyInr(e.target.value)} placeholder={`Monthly ${createCurrency} (blank=pending)`} className="rounded-md border border-border bg-background px-3 py-2 text-sm" />
           <input type="number" step="0.01" value={annualInr} onChange={(e) => setAnnualInr(e.target.value)} placeholder={`Annual ${createCurrency} (blank=pending)`} className="rounded-md border border-border bg-background px-3 py-2 text-sm" />
-          <button type="submit" className="sm:col-span-2 rounded-md bg-[#006B5C] px-4 py-2 text-sm font-semibold text-white">Create Plan</button>
+          <button type="submit" disabled={isBusy} className="sm:col-span-2 inline-flex items-center justify-center gap-1.5 rounded-md bg-[#006B5C] px-4 py-2 text-sm font-semibold text-white disabled:opacity-60">
+            {busyKey === 'plan:create' && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+            {busyKey === 'plan:create' ? 'Creating Plan...' : 'Create Plan'}
+          </button>
         </form>
 
         <form onSubmit={(e) => void assignSub(e)} className="grid gap-3 rounded-xl border border-border bg-card p-5 sm:grid-cols-2">
-          <h3 className="sm:col-span-2 flex items-center gap-1.5 text-sm font-bold"><Plus className="h-4 w-4 text-[#006B5C]" />Assign Company Subscription</h3>
+          <h3 className="sm:col-span-2 flex items-center gap-1.5 text-sm font-bold"><Plus className="h-4 w-4 text-[#006B5C]" aria-hidden="true" />Assign Company Subscription</h3>
           <select required value={subTenantId} onChange={(e) => setSubTenantId(e.target.value)} className="rounded-md border border-border bg-background px-3 py-2 text-sm">
             <option value="">Select company...</option>
             {tenants.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
@@ -359,12 +496,52 @@ export function PlansPanel() {
             <option value="annual">Annual</option>
             <option value="custom">Custom</option>
           </select>
-          <button type="submit" className="rounded-md bg-[#006B5C] px-4 py-2 text-sm font-semibold text-white">Assign</button>
+          <button type="submit" disabled={isBusy} className="inline-flex items-center justify-center gap-1.5 rounded-md bg-[#006B5C] px-4 py-2 text-sm font-semibold text-white disabled:opacity-60">
+            {busyKey === 'sub:create' && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
+            {busyKey === 'sub:create' ? 'Assigning...' : 'Assign'}
+          </button>
         </form>
       </div>
 
+      {editSub && (
+        <form onSubmit={(e) => void saveEditedSub(e)} className="grid gap-3 rounded-xl border border-[#006B5C]/40 bg-card p-5 sm:grid-cols-4">
+          <div className="sm:col-span-4 flex items-center justify-between">
+            <h3 className="text-sm font-bold text-[#006B5C]">Edit Subscription: {editSub.tenantName}</h3>
+            <button type="button" onClick={() => setEditSub(null)} aria-label="Close edit subscription" className="rounded p-1 hover:bg-muted"><X className="h-4 w-4" /></button>
+          </div>
+          <select aria-label="Edit subscription plan" value={editSubPlanId} onChange={(e) => setEditSubPlanId(e.target.value)} className="rounded-md border border-border bg-background px-3 py-2 text-xs">
+            <option value="">Keep current ({editSub.planName})</option>
+            {plans.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select>
+          <select aria-label="Edit subscription interval" value={editSubInterval} onChange={(e) => setEditSubInterval(e.target.value)} className="rounded-md border border-border bg-background px-3 py-2 text-xs">
+            <option value="monthly">Monthly</option>
+            <option value="quarterly">Quarterly</option>
+            <option value="annual">Annual</option>
+            <option value="custom">Custom</option>
+          </select>
+          <select aria-label="Edit subscription status" value={editSubStatus} onChange={(e) => setEditSubStatus(e.target.value)} className="rounded-md border border-border bg-background px-3 py-2 text-xs">
+            {['trialing', 'active', 'past_due', 'suspended', 'cancelled'].map((st) => <option key={st} value={st}>{st}</option>)}
+          </select>
+          <button type="submit" disabled={isBusy} className="inline-flex items-center justify-center gap-1.5 rounded-md bg-[#006B5C] px-4 py-2 text-xs font-semibold text-white disabled:opacity-60">
+            {busyKey === 'sub:edit' && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+            {busyKey === 'sub:edit' ? 'Saving...' : 'Save Subscription'}
+          </button>
+        </form>
+      )}
+
+      {confirmDeleteSub && (
+        <ConfirmActionBar
+          title={`Delete Subscription: ${confirmDeleteSub.tenantName}`}
+          description={`Remove the ${confirmDeleteSub.planName} (${confirmDeleteSub.billing_interval}) subscription record from ${confirmDeleteSub.tenantName}.`}
+          confirmLabel="Delete Subscription"
+          busy={busyKey === `sub:delete:${confirmDeleteSub.id}`}
+          onConfirm={() => void confirmDeleteSubAction()}
+          onCancel={() => setConfirmDeleteSub(null)}
+        />
+      )}
+
       <div className="overflow-x-auto rounded-xl border border-border bg-card" tabIndex={0} aria-label="Company subscriptions table">
-        <table className="w-full text-left text-sm">
+        <table className="w-full min-w-[720px] text-left text-sm">
           <thead className="border-b border-border bg-muted/40 text-xs uppercase text-muted-foreground">
             <tr><th className="px-4 py-2.5">Company</th><th className="px-4 py-2.5">Plan</th><th className="px-4 py-2.5">Interval</th><th className="px-4 py-2.5">Status</th><th className="px-4 py-2.5">Actions</th></tr>
           </thead>
@@ -375,10 +552,28 @@ export function PlansPanel() {
                 <td className="px-4 py-2.5">{s.planName}</td>
                 <td className="px-4 py-2.5 font-mono text-xs">{s.billing_interval}</td>
                 <td className="px-4 py-2.5"><StatusPill status={s.status} /></td>
-                <td className="px-4 py-2.5 flex gap-1.5">
-                  <button type="button" onClick={() => void updateSubStatus(s.id, 'active')} className="rounded border border-border px-2 py-1 text-xs">Activate</button>
-                  <button type="button" onClick={() => void updateSubStatus(s.id, 'suspended')} className="rounded border border-border px-2 py-1 text-xs">Suspend</button>
-                  <button type="button" onClick={() => void updateSubStatus(s.id, 'cancelled')} className="rounded border border-border px-2 py-1 text-xs text-[#BA1A1A]">Cancel</button>
+                <td className="px-4 py-2.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => {
+                        setEditSub(s);
+                        setEditSubPlanId(s.plan_id ?? plans.find((pl) => pl.name === s.planName)?.id ?? '');
+                        setEditSubInterval(s.billing_interval);
+                        setEditSubStatus(s.status);
+                      }}
+                      className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs hover:bg-muted"
+                    >
+                      <Pencil className="h-3 w-3" aria-hidden="true" />Edit
+                    </button>
+                    <button type="button" disabled={isBusy} onClick={() => void updateSubStatus(s.id, 'active')} className="rounded border border-border px-2 py-1 text-xs hover:bg-muted">Activate</button>
+                    <button type="button" disabled={isBusy} onClick={() => void updateSubStatus(s.id, 'suspended')} className="rounded border border-border px-2 py-1 text-xs hover:bg-muted">Suspend</button>
+                    <button type="button" disabled={isBusy} onClick={() => void updateSubStatus(s.id, 'cancelled')} className="rounded border border-border px-2 py-1 text-xs text-[#BA1A1A] hover:bg-muted">Cancel</button>
+                    <button type="button" disabled={isBusy} aria-label={`Delete subscription for ${s.tenantName}`} onClick={() => setConfirmDeleteSub(s)} className="rounded border border-border p-1 text-[#BA1A1A] hover:bg-muted">
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
                 </td>
               </tr>
             ))}
@@ -395,86 +590,244 @@ interface CmsRow { id: string; namespace: string; entry_key: string; locale: str
 export function FlagsCmsPanel() {
   const [flags, setFlags] = useState<FlagRow[]>([]);
   const [cms, setCms] = useState<CmsRow[]>([]);
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const [initialLoading, setInitialLoading] = useState(true);
+  const { busyKey, isBusy, feedback, setFeedback, clearFeedback, runAction } = useAdminAction();
 
   const [flagKey, setFlagKey] = useState('');
   const [flagDesc, setFlagDesc] = useState('');
   const [flagEnabled, setFlagEnabled] = useState(true);
+  const [editingFlagKey, setEditingFlagKey] = useState<string | null>(null);
+  const [confirmDeleteFlag, setConfirmDeleteFlag] = useState<FlagRow | null>(null);
 
   const [cmsNs, setCmsNs] = useState('announcement');
   const [cmsKey, setCmsKey] = useState('');
   const [cmsJson, setCmsJson] = useState('{"title":"Notice","body":""}');
   const [cmsPub, setCmsPub] = useState(true);
+  const [editingCmsId, setEditingCmsId] = useState<string | null>(null);
+  const [confirmDeleteCms, setConfirmDeleteCms] = useState<CmsRow | null>(null);
 
-  const load = useCallback(async () => {
+  const fetchAll = useCallback(async () => {
     const [fRes, cRes] = await Promise.all([
       fetch('/api/admin/feature-flags', { cache: 'no-store' }),
       fetch('/api/admin/cms', { cache: 'no-store' }),
     ]);
-    if (fRes.ok) setFlags(((await fRes.json()) as { data?: FlagRow[] }).data ?? []);
-    if (cRes.ok) setCms(((await cRes.json()) as { data?: CmsRow[] }).data ?? []);
+    const fBody = await readApiJson<{ data?: FlagRow[]; error?: string }>(fRes, 'Could not load feature flags');
+    const cBody = await readApiJson<{ data?: CmsRow[]; error?: string }>(cRes, 'Could not load CMS entries');
+    setFlags(fBody.data ?? []);
+    setCms(cBody.data ?? []);
   }, []);
 
   useEffect(() => {
     let cancelled = false;
     async function init() {
-      const [fRes, cRes] = await Promise.all([
-        fetch('/api/admin/feature-flags', { cache: 'no-store' }),
-        fetch('/api/admin/cms', { cache: 'no-store' }),
-      ]);
-      if (cancelled) return;
-      if (fRes.ok) setFlags(((await fRes.json()) as { data?: FlagRow[] }).data ?? []);
-      if (cRes.ok) setCms(((await cRes.json()) as { data?: CmsRow[] }).data ?? []);
+      try {
+        const [fRes, cRes] = await Promise.all([
+          fetch('/api/admin/feature-flags', { cache: 'no-store' }),
+          fetch('/api/admin/cms', { cache: 'no-store' }),
+        ]);
+        if (cancelled) return;
+        const fBody = await readApiJson<{ data?: FlagRow[]; error?: string }>(fRes, 'Could not load feature flags');
+        const cBody = await readApiJson<{ data?: CmsRow[]; error?: string }>(cRes, 'Could not load CMS entries');
+        if (!cancelled) {
+          setFlags(fBody.data ?? []);
+          setCms(cBody.data ?? []);
+        }
+      } catch (err) {
+        if (!cancelled) setFeedback({ tone: 'err', text: err instanceof Error ? err.message : 'Failed to load flags & CMS.' });
+      } finally {
+        if (!cancelled) setInitialLoading(false);
+      }
     }
     void init();
     return () => { cancelled = true; };
-  }, []);
+  }, [setFeedback]);
 
   async function saveFlag(e: React.FormEvent) {
     e.preventDefault();
-    const res = await fetch('/api/admin/feature-flags', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ key: flagKey, description: flagDesc, defaultEnabled: flagEnabled }),
-    });
-    if (res.ok) { setFlagKey(''); setFlagDesc(''); setFeedback('Feature flag saved.'); await load(); }
+    const targetKey = editingFlagKey ?? flagKey.trim();
+    const ok = await runAction(
+      'flag:save',
+      editingFlagKey ? `Updating flag "${targetKey}"...` : `Creating flag "${targetKey}"...`,
+      async () => {
+        const res = await fetch('/api/admin/feature-flags', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ key: targetKey, description: flagDesc, defaultEnabled: flagEnabled }),
+        });
+        await readApiJson(res, 'Could not save feature flag');
+        await fetchAll();
+        return true;
+      },
+      `Feature flag "${targetKey}" saved.`
+    );
+    if (ok) {
+      setEditingFlagKey(null);
+      setFlagKey('');
+      setFlagDesc('');
+      setFlagEnabled(true);
+    }
+  }
+
+  async function toggleFlag(f: FlagRow) {
+    await runAction(
+      `flag:toggle:${f.key}`,
+      `Updating flag "${f.key}"...`,
+      async () => {
+        const res = await fetch('/api/admin/feature-flags', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ key: f.key, description: f.description, defaultEnabled: !f.default_enabled }),
+        });
+        await readApiJson(res, 'Could not toggle flag');
+        await fetchAll();
+      },
+      `Flag "${f.key}" ${!f.default_enabled ? 'enabled' : 'disabled'}.`
+    );
+  }
+
+  async function confirmDeleteFlagAction() {
+    if (!confirmDeleteFlag) return;
+    const key = confirmDeleteFlag.key;
+    const ok = await runAction(
+      `flag:delete:${key}`,
+      `Deleting flag "${key}"...`,
+      async () => {
+        const res = await fetch(`/api/admin/feature-flags?key=${encodeURIComponent(key)}`, { method: 'DELETE' });
+        await readApiJson(res, 'Could not delete feature flag');
+        await fetchAll();
+        return true;
+      },
+      `Flag "${key}" deleted.`
+    );
+    if (ok) setConfirmDeleteFlag(null);
   }
 
   async function saveCms(e: React.FormEvent) {
     e.preventDefault();
     let payload: Record<string, unknown>;
-    try { payload = JSON.parse(cmsJson) as Record<string, unknown>; } catch { setFeedback('Invalid CMS JSON.'); return; }
-    const res = await fetch('/api/admin/cms', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ namespace: cmsNs, entryKey: cmsKey, payload, isPublished: cmsPub }),
-    });
-    if (res.ok) { setCmsKey(''); setFeedback('CMS entry saved.'); await load(); }
+    try { payload = JSON.parse(cmsJson) as Record<string, unknown>; } catch {
+      setFeedback({ tone: 'err', text: 'Invalid CMS JSON syntax.' });
+      return;
+    }
+    const ok = await runAction(
+      'cms:save',
+      editingCmsId ? `Updating CMS entry "${cmsNs}/${cmsKey}"...` : `Creating CMS entry "${cmsNs}/${cmsKey}"...`,
+      async () => {
+        const res = await fetch('/api/admin/cms', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ namespace: cmsNs, entryKey: cmsKey, payload, isPublished: cmsPub }),
+        });
+        await readApiJson(res, 'Could not save CMS entry');
+        await fetchAll();
+        return true;
+      },
+      `CMS entry "${cmsNs}/${cmsKey}" saved.`
+    );
+    if (ok) {
+      setEditingCmsId(null);
+      setCmsKey('');
+      setCmsJson('{"title":"Notice","body":""}');
+    }
+  }
+
+  async function toggleCmsPublish(c: CmsRow) {
+    await runAction(
+      `cms:toggle:${c.id}`,
+      `${c.is_published ? 'Unpublishing' : 'Publishing'} "${c.namespace}/${c.entry_key}"...`,
+      async () => {
+        const res = await fetch('/api/admin/cms', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ namespace: c.namespace, entryKey: c.entry_key, locale: c.locale, payload: c.payload, isPublished: !c.is_published }),
+        });
+        await readApiJson(res, 'Could not update CMS publish state');
+        await fetchAll();
+      },
+      `CMS entry "${c.namespace}/${c.entry_key}" ${!c.is_published ? 'published' : 'moved to draft'}.`
+    );
+  }
+
+  async function confirmDeleteCmsAction() {
+    if (!confirmDeleteCms) return;
+    const target = confirmDeleteCms;
+    const ok = await runAction(
+      `cms:delete:${target.id}`,
+      `Deleting CMS entry "${target.namespace}/${target.entry_key}"...`,
+      async () => {
+        const res = await fetch(`/api/admin/cms?id=${encodeURIComponent(target.id)}`, { method: 'DELETE' });
+        await readApiJson(res, 'Could not delete CMS entry');
+        await fetchAll();
+        return true;
+      },
+      `CMS entry "${target.namespace}/${target.entry_key}" deleted.`
+    );
+    if (ok) setConfirmDeleteCms(null);
   }
 
   return (
     <div className="space-y-6">
-      <h2 className="flex items-center gap-2 text-lg font-bold"><Flag className="h-5 w-5 text-[#006B5C]" />Feature Flags &amp; CMS Content</h2>
-      {feedback && <div role="status" className="rounded-lg border border-border bg-muted/60 px-4 py-2 text-sm">{feedback}</div>}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="flex items-center gap-2 text-lg font-bold">
+          <Flag className="h-5 w-5 text-[#006B5C]" aria-hidden="true" />
+          Feature Flags &amp; CMS Content (Full CRUD)
+        </h2>
+        <button
+          type="button"
+          disabled={isBusy}
+          onClick={() => void runAction('refresh', 'Loading feature flags and CMS entries...', fetchAll, 'Flags and CMS refreshed.')}
+          className="inline-flex items-center gap-1 rounded-lg border border-border bg-card px-3 py-1.5 text-xs hover:bg-muted disabled:opacity-60"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${busyKey === 'refresh' ? 'animate-spin' : ''}`} aria-hidden="true" />
+          Refresh
+        </button>
+      </div>
+
+      <AdminFeedbackBanner feedback={feedback} onDismiss={clearFeedback} />
+      {initialLoading && <p className="text-sm text-muted-foreground">Loading flags &amp; CMS entries...</p>}
 
       <div className="grid gap-6 lg:grid-cols-2">
         <div className="space-y-4 rounded-xl border border-border bg-card p-5">
-          <h3 className="text-sm font-bold">Module Feature Flags ({flags.length})</h3>
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-bold">Module Feature Flags ({flags.length})</h3>
+            {editingFlagKey && (
+              <button type="button" onClick={() => { setEditingFlagKey(null); setFlagKey(''); setFlagDesc(''); }} className="text-xs text-muted-foreground underline">Cancel edit</button>
+            )}
+          </div>
           <form onSubmit={(e) => void saveFlag(e)} className="grid gap-2">
-            <input required value={flagKey} onChange={(e) => setFlagKey(e.target.value)} placeholder="e.g. module.voice_calling" className="rounded-md border border-border bg-background px-3 py-1.5 font-mono text-xs" />
+            <input required disabled={Boolean(editingFlagKey)} value={flagKey} onChange={(e) => setFlagKey(e.target.value)} placeholder="e.g. module.voice_calling" className="rounded-md border border-border bg-background px-3 py-1.5 font-mono text-xs disabled:opacity-60" />
             <input value={flagDesc} onChange={(e) => setFlagDesc(e.target.value)} placeholder="Description" className="rounded-md border border-border bg-background px-3 py-1.5 text-xs" />
             <div className="flex items-center justify-between">
               <label className="inline-flex items-center gap-1.5 text-xs"><input type="checkbox" checked={flagEnabled} onChange={(e) => setFlagEnabled(e.target.checked)} />Enabled</label>
-              <button type="submit" className="rounded-md bg-[#006B5C] px-3 py-1.5 text-xs font-semibold text-white">Save Flag</button>
+              <button type="submit" disabled={isBusy} className="inline-flex items-center gap-1.5 rounded-md bg-[#006B5C] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-60">
+                {busyKey === 'flag:save' && <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />}
+                {editingFlagKey ? 'Update Flag' : 'Save Flag'}
+              </button>
             </div>
           </form>
+          {confirmDeleteFlag && (
+            <ConfirmActionBar
+              title={`Delete Flag: ${confirmDeleteFlag.key}`}
+              description="Removing this flag may affect modules checking its key."
+              busy={busyKey === `flag:delete:${confirmDeleteFlag.key}`}
+              onConfirm={() => void confirmDeleteFlagAction()}
+              onCancel={() => setConfirmDeleteFlag(null)}
+            />
+          )}
           <ul className="divide-y divide-border text-xs">
             {flags.map((f) => (
-              <li key={f.key} className="flex items-center justify-between py-2">
-                <div><p className="font-mono font-semibold">{f.key}</p><p className="text-muted-foreground">{f.description}</p></div>
+              <li key={f.key} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                <div className="min-w-0 flex-1"><p className="font-mono font-semibold">{f.key}</p><p className="text-muted-foreground">{f.description}</p></div>
                 <div className="flex items-center gap-1.5">
-                  <StatusPill status={f.default_enabled ? 'enabled' : 'disabled'} />
-                  <button type="button" onClick={() => void fetch(`/api/admin/feature-flags?key=${encodeURIComponent(f.key)}`, { method: 'DELETE' }).then(() => load())} className="rounded border border-border p-1 text-[#BA1A1A]"><Trash2 className="h-3 w-3" /></button>
+                  <button type="button" disabled={isBusy} onClick={() => void toggleFlag(f)} className="rounded border border-border px-2 py-0.5 hover:bg-muted">
+                    {busyKey === `flag:toggle:${f.key}` ? '...' : f.default_enabled ? 'Disable' : 'Enable'}
+                  </button>
+                  <button type="button" disabled={isBusy} aria-label={`Edit flag ${f.key}`} onClick={() => { setEditingFlagKey(f.key); setFlagKey(f.key); setFlagDesc(f.description); setFlagEnabled(f.default_enabled); }} className="rounded border border-border p-1 hover:bg-muted">
+                    <Pencil className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                  <button type="button" disabled={isBusy} aria-label={`Delete flag ${f.key}`} onClick={() => setConfirmDeleteFlag(f)} className="rounded border border-border p-1 text-[#BA1A1A] hover:bg-muted">
+                    <Trash2 className="h-3 w-3" aria-hidden="true" />
+                  </button>
                 </div>
               </li>
             ))}
@@ -482,31 +835,55 @@ export function FlagsCmsPanel() {
         </div>
 
         <div className="space-y-4 rounded-xl border border-border bg-card p-5">
-          <h3 className="text-sm font-bold">CMS Entries / Service Catalog ({cms.length})</h3>
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-bold">CMS Entries / Service Catalog ({cms.length})</h3>
+            {editingCmsId && (
+              <button type="button" onClick={() => { setEditingCmsId(null); setCmsKey(''); setCmsJson('{"title":"Notice","body":""}'); }} className="text-xs text-muted-foreground underline">Cancel edit</button>
+            )}
+          </div>
           <form onSubmit={(e) => void saveCms(e)} className="grid gap-2">
             <div className="grid grid-cols-2 gap-2">
-              <select value={cmsNs} onChange={(e) => setCmsNs(e.target.value)} className="rounded-md border border-border bg-background px-2.5 py-1.5 text-xs">
+              <select aria-label="CMS namespace" disabled={Boolean(editingCmsId)} value={cmsNs} onChange={(e) => setCmsNs(e.target.value)} className="rounded-md border border-border bg-background px-2.5 py-1.5 text-xs disabled:opacity-60">
                 <option value="announcement">announcement</option>
                 <option value="service_status">service_status</option>
                 <option value="faq">faq</option>
                 <option value="addon">addon</option>
                 <option value="pricing">pricing</option>
               </select>
-              <input required value={cmsKey} onChange={(e) => setCmsKey(e.target.value)} placeholder="entry key" className="rounded-md border border-border bg-background px-2.5 py-1.5 font-mono text-xs" />
+              <input required disabled={Boolean(editingCmsId)} value={cmsKey} onChange={(e) => setCmsKey(e.target.value)} placeholder="entry key" className="rounded-md border border-border bg-background px-2.5 py-1.5 font-mono text-xs disabled:opacity-60" />
             </div>
-            <textarea rows={3} value={cmsJson} onChange={(e) => setCmsJson(e.target.value)} className="rounded-md border border-border bg-background p-2 font-mono text-xs" />
+            <textarea aria-label="CMS JSON payload" rows={3} value={cmsJson} onChange={(e) => setCmsJson(e.target.value)} className="rounded-md border border-border bg-background p-2 font-mono text-xs" />
             <div className="flex items-center justify-between">
               <label className="inline-flex items-center gap-1.5 text-xs"><input type="checkbox" checked={cmsPub} onChange={(e) => setCmsPub(e.target.checked)} />Published</label>
-              <button type="submit" className="rounded-md bg-[#006B5C] px-3 py-1.5 text-xs font-semibold text-white">Save CMS Entry</button>
+              <button type="submit" disabled={isBusy} className="inline-flex items-center gap-1.5 rounded-md bg-[#006B5C] px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-60">
+                {busyKey === 'cms:save' && <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />}
+                {editingCmsId ? 'Update CMS Entry' : 'Save CMS Entry'}
+              </button>
             </div>
           </form>
+          {confirmDeleteCms && (
+            <ConfirmActionBar
+              title={`Delete CMS Entry: ${confirmDeleteCms.namespace}/${confirmDeleteCms.entry_key}`}
+              description="This permanently removes the CMS entry from public and admin catalogs."
+              busy={busyKey === `cms:delete:${confirmDeleteCms.id}`}
+              onConfirm={() => void confirmDeleteCmsAction()}
+              onCancel={() => setConfirmDeleteCms(null)}
+            />
+          )}
           <ul className="divide-y divide-border text-xs">
             {cms.map((c) => (
-              <li key={c.id} className="flex items-center justify-between py-2">
+              <li key={c.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
                 <div><p className="font-mono font-semibold">{c.namespace}/{c.entry_key}</p></div>
                 <div className="flex items-center gap-1.5">
-                  <StatusPill status={c.is_published ? 'published' : 'draft'} />
-                  <button type="button" onClick={() => void fetch(`/api/admin/cms?id=${encodeURIComponent(c.id)}`, { method: 'DELETE' }).then(() => load())} className="rounded border border-border p-1 text-[#BA1A1A]"><Trash2 className="h-3 w-3" /></button>
+                  <button type="button" disabled={isBusy} onClick={() => void toggleCmsPublish(c)} className="rounded border border-border px-2 py-0.5 hover:bg-muted">
+                    {busyKey === `cms:toggle:${c.id}` ? '...' : c.is_published ? 'Unpublish' : 'Publish'}
+                  </button>
+                  <button type="button" disabled={isBusy} aria-label={`Edit CMS entry ${c.entry_key}`} onClick={() => { setEditingCmsId(c.id); setCmsNs(c.namespace); setCmsKey(c.entry_key); setCmsJson(JSON.stringify(c.payload, null, 2)); setCmsPub(c.is_published); }} className="rounded border border-border p-1 hover:bg-muted">
+                    <Pencil className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                  <button type="button" disabled={isBusy} aria-label={`Delete CMS entry ${c.entry_key}`} onClick={() => setConfirmDeleteCms(c)} className="rounded border border-border p-1 text-[#BA1A1A] hover:bg-muted">
+                    <Trash2 className="h-3 w-3" aria-hidden="true" />
+                  </button>
                 </div>
               </li>
             ))}
@@ -521,57 +898,126 @@ interface SettingRow { key: string; category: string; label: string; description
 
 export function SettingsPanel() {
   const [settings, setSettings] = useState<SettingRow[]>([]);
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const [initialLoading, setInitialLoading] = useState(true);
+  const { busyKey, isBusy, feedback, setFeedback, clearFeedback, runAction } = useAdminAction();
+
   const [key, setKey] = useState('');
   const [category, setCategory] = useState('general');
   const [label, setLabel] = useState('');
   const [valueStr, setValueStr] = useState('{"value":""}');
   const [isPublic, setIsPublic] = useState(false);
+  const [confirmDeleteSetting, setConfirmDeleteSetting] = useState<SettingRow | null>(null);
 
-  const load = useCallback(async () => {
+  const fetchAll = useCallback(async () => {
     const res = await fetch('/api/admin/settings', { cache: 'no-store' });
-    if (res.ok) setSettings(((await res.json()) as { data?: SettingRow[] }).data ?? []);
+    const body = await readApiJson<{ data?: SettingRow[]; error?: string }>(res, 'Could not load settings');
+    setSettings(body.data ?? []);
+    return (body.data ?? []).length;
   }, []);
 
   useEffect(() => {
     let cancelled = false;
     async function init() {
-      const res = await fetch('/api/admin/settings', { cache: 'no-store' });
-      if (!cancelled && res.ok) setSettings(((await res.json()) as { data?: SettingRow[] }).data ?? []);
+      try {
+        const res = await fetch('/api/admin/settings', { cache: 'no-store' });
+        const body = await readApiJson<{ data?: SettingRow[]; error?: string }>(res, 'Could not load settings');
+        if (!cancelled) setSettings(body.data ?? []);
+      } catch (err) {
+        if (!cancelled) setFeedback({ tone: 'err', text: err instanceof Error ? err.message : 'Failed to load settings.' });
+      } finally {
+        if (!cancelled) setInitialLoading(false);
+      }
     }
     void init();
     return () => { cancelled = true; };
-  }, []);
+  }, [setFeedback]);
 
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
     let valueJson: Record<string, unknown>;
-    try { valueJson = JSON.parse(valueStr) as Record<string, unknown>; } catch { setFeedback('Value must be valid JSON.'); return; }
-    const res = await fetch('/api/admin/settings', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ key, category, label, valueJson, isPublic }),
-    });
-    if (res.ok) { setFeedback(`Setting "${key}" saved.`); await load(); }
+    try { valueJson = JSON.parse(valueStr) as Record<string, unknown>; } catch {
+      setFeedback({ tone: 'err', text: 'Setting value must be valid JSON.' });
+      return;
+    }
+    await runAction(
+      'setting:save',
+      `Saving setting "${key}"...`,
+      async () => {
+        const res = await fetch('/api/admin/settings', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ key, category, label, valueJson, isPublic }),
+        });
+        await readApiJson(res, 'Could not save setting');
+        await fetchAll();
+      },
+      `Setting "${key}" saved successfully.`
+    );
+  }
+
+  async function confirmDeleteSettingAction() {
+    if (!confirmDeleteSetting) return;
+    const targetKey = confirmDeleteSetting.key;
+    const ok = await runAction(
+      `setting:delete:${targetKey}`,
+      `Deleting setting "${targetKey}"...`,
+      async () => {
+        const res = await fetch(`/api/admin/settings?key=${encodeURIComponent(targetKey)}`, { method: 'DELETE' });
+        await readApiJson(res, 'Could not delete setting');
+        await fetchAll();
+        return true;
+      },
+      `Setting "${targetKey}" deleted.`
+    );
+    if (ok) setConfirmDeleteSetting(null);
   }
 
   return (
     <div className="space-y-6">
-      <h2 className="flex items-center gap-2 text-lg font-bold"><Settings className="h-5 w-5 text-[#006B5C]" />Platform Settings &amp; Configuration</h2>
-      {feedback && <div role="status" className="rounded-lg border border-border bg-muted/60 px-4 py-2 text-sm">{feedback}</div>}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="flex items-center gap-2 text-lg font-bold">
+          <Settings className="h-5 w-5 text-[#006B5C]" aria-hidden="true" />
+          Platform Settings &amp; Configuration (Full CRUD)
+        </h2>
+        <button
+          type="button"
+          disabled={isBusy}
+          onClick={() => void runAction('refresh', 'Loading platform settings...', fetchAll, (n) => `Loaded ${n} platform settings.`)}
+          className="inline-flex items-center gap-1 rounded-lg border border-border bg-card px-3 py-1.5 text-xs hover:bg-muted disabled:opacity-60"
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${busyKey === 'refresh' ? 'animate-spin' : ''}`} aria-hidden="true" />
+          Refresh
+        </button>
+      </div>
+
+      <AdminFeedbackBanner feedback={feedback} onDismiss={clearFeedback} />
+      {initialLoading && <p className="text-sm text-muted-foreground">Loading platform settings...</p>}
 
       <form onSubmit={(e) => void handleSave(e)} className="grid gap-3 rounded-xl border border-border bg-card p-5 sm:grid-cols-2 lg:grid-cols-4">
         <input required value={key} onChange={(e) => setKey(e.target.value)} placeholder="setting.key" className="rounded-md border border-border bg-background px-3 py-2 font-mono text-xs" />
         <input required value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Display Label" className="rounded-md border border-border bg-background px-3 py-2 text-xs" />
-        <select value={category} onChange={(e) => setCategory(e.target.value)} className="rounded-md border border-border bg-background px-3 py-2 text-xs">
+        <select aria-label="Setting category" value={category} onChange={(e) => setCategory(e.target.value)} className="rounded-md border border-border bg-background px-3 py-2 text-xs">
           {['general', 'brand', 'security', 'billing', 'backups', 'notifications', 'compliance'].map((c) => <option key={c} value={c}>{c}</option>)}
         </select>
         <input required value={valueStr} onChange={(e) => setValueStr(e.target.value)} placeholder='{"value": true}' className="rounded-md border border-border bg-background px-3 py-2 font-mono text-xs" />
         <div className="sm:col-span-2 lg:col-span-4 flex items-center justify-between">
           <label className="inline-flex items-center gap-1.5 text-xs"><input type="checkbox" checked={isPublic} onChange={(e) => setIsPublic(e.target.checked)} />Public readable</label>
-          <button type="submit" className="rounded-md bg-[#006B5C] px-4 py-2 text-xs font-semibold text-white">Save / Update Setting</button>
+          <button type="submit" disabled={isBusy} className="inline-flex items-center gap-1.5 rounded-md bg-[#006B5C] px-4 py-2 text-xs font-semibold text-white disabled:opacity-60">
+            {busyKey === 'setting:save' && <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />}
+            {busyKey === 'setting:save' ? 'Saving...' : 'Save / Update Setting'}
+          </button>
         </div>
       </form>
+
+      {confirmDeleteSetting && (
+        <ConfirmActionBar
+          title={`Delete Setting: ${confirmDeleteSetting.key}`}
+          description="Verify no runtime module expects this setting before deleting."
+          busy={busyKey === `setting:delete:${confirmDeleteSetting.key}`}
+          onConfirm={() => void confirmDeleteSettingAction()}
+          onCancel={() => setConfirmDeleteSetting(null)}
+        />
+      )}
 
       <div className="overflow-x-auto rounded-xl border border-border bg-card" tabIndex={0} aria-label="Platform settings table">
         <table className="w-full text-left text-sm">
@@ -584,9 +1030,11 @@ export function SettingsPanel() {
                 <td className="px-4 py-2.5"><p className="font-mono text-xs font-semibold">{s.key}</p><p className="text-[11px] text-muted-foreground">{s.label}</p></td>
                 <td className="px-4 py-2.5 text-xs">{s.category}</td>
                 <td className="px-4 py-2.5 font-mono text-xs text-muted-foreground">{JSON.stringify(s.value_json)}</td>
-                <td className="px-4 py-2.5 flex gap-1.5">
-                  <button type="button" onClick={() => { setKey(s.key); setCategory(s.category); setLabel(s.label); setValueStr(JSON.stringify(s.value_json)); setIsPublic(s.is_public); }} className="rounded border border-border px-2 py-1 text-xs">Edit</button>
-                  <button type="button" onClick={() => void fetch(`/api/admin/settings?key=${encodeURIComponent(s.key)}`, { method: 'DELETE' }).then(() => load())} className="rounded border border-border px-2 py-1 text-xs text-[#BA1A1A]">Delete</button>
+                <td className="px-4 py-2.5">
+                  <div className="flex gap-1.5">
+                    <button type="button" disabled={isBusy} onClick={() => { setKey(s.key); setCategory(s.category); setLabel(s.label); setValueStr(JSON.stringify(s.value_json)); setIsPublic(s.is_public); }} className="rounded border border-border px-2 py-1 text-xs hover:bg-muted">Edit</button>
+                    <button type="button" disabled={isBusy} onClick={() => setConfirmDeleteSetting(s)} className="rounded border border-border px-2 py-1 text-xs text-[#BA1A1A] hover:bg-muted">Delete</button>
+                  </div>
                 </td>
               </tr>
             ))}

@@ -97,3 +97,31 @@ export async function PATCH(request: NextRequest) {
     return toErrorResponse(err);
   }
 }
+
+export async function DELETE(request: NextRequest) {
+  try {
+    const operator = await requirePlatformRole('super_admin');
+    const id = (request.nextUrl.searchParams.get('id') ?? '').trim();
+    if (!z.string().uuid().safeParse(id).success) {
+      return NextResponse.json({ error: 'Invalid session id' }, { status: 400 });
+    }
+    const admin = createServiceClient();
+    const { data: existing } = await admin.from('support_sessions').select('id, tenant_id, ended_at, expires_at').eq('id', id).maybeSingle();
+    if (!existing) return NextResponse.json({ error: 'Support session not found' }, { status: 404 });
+
+    const { error } = await admin.from('support_sessions').delete().eq('id', id);
+    if (error) return NextResponse.json({ error: 'Could not delete support session' }, { status: 500 });
+
+    await admin.from('audit_logs').insert({
+      tenant_id: existing.tenant_id,
+      actor_user_id: operator.userId,
+      actor_platform_role: 'super_admin',
+      action: 'support_session.deleted',
+      target_type: 'support_session',
+      target_id: id,
+    });
+    return NextResponse.json({ ok: true, deletedId: id });
+  } catch (err) {
+    return toErrorResponse(err);
+  }
+}
