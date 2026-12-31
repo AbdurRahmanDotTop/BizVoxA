@@ -3,7 +3,6 @@ import { z } from 'zod';
 import { requirePermission } from '@/lib/tenancy/context';
 import { requireFeature } from '@/lib/billing/feature-access';
 import { toErrorResponse } from '@/lib/auth/account';
-import { createClient } from '@/lib/supabase/server';
 import { createServiceClient } from '@/lib/supabase/service';
 
 const CreateServiceSchema = z.object({
@@ -21,20 +20,48 @@ const CreateServiceSchema = z.object({
   holdTtlMinutes: z.number().int().min(2).max(120).default(10),
   bookingKind: z.enum(['appointment', 'meeting']).default('appointment'),
   meetingType: z.enum(['in_person', 'online', 'phone', 'custom']).default('in_person'),
+  assignedResourceIds: z.array(z.string().uuid()).optional(),
+  assignedStaffIds: z.array(z.string().uuid()).optional(),
 });
 
 export async function GET() {
   try {
     const ctx = await requirePermission('bookings:read');
     await requireFeature('whatsapp_booking', ctx.tenantId);
-    const supabase = await createClient();
-    const { data, error } = await supabase
+    const admin = createServiceClient();
+    const { data, error } = await admin
       .from('booking_services')
-      .select('id, name, description, price_minor, currency, duration_minutes, payment_mode, deposit_value, hold_ttl_minutes, booking_kind, meeting_type, is_active')
+      .select('id, name, description, price_minor, currency, duration_minutes, buffer_before_minutes, buffer_after_minutes, payment_mode, deposit_value, hold_ttl_minutes, booking_kind, meeting_type, is_active')
       .eq('tenant_id', ctx.tenantId)
       .order('created_at', { ascending: false });
     if (error) return NextResponse.json({ error: 'Could not load services' }, { status: 500 });
-    return NextResponse.json({ data: data ?? [] });
+
+    const serviceIds = (data ?? []).map((s) => s.id);
+    if (serviceIds.length === 0) return NextResponse.json({ data: [] });
+
+    const [resAssign, staffAssign] = await Promise.all([
+      admin.from('resource_service_assignments').select('service_id, resource_id').in('service_id', serviceIds),
+      admin.from('staff_service_assignments').select('service_id, staff_id').in('service_id', serviceIds),
+    ]);
+    const resMap = new Map<string, string[]>();
+    for (const row of resAssign.data ?? []) {
+      const list = resMap.get(row.service_id) ?? [];
+      list.push(row.resource_id);
+      resMap.set(row.service_id, list);
+    }
+    const staffMap = new Map<string, string[]>();
+    for (const row of staffAssign.data ?? []) {
+      const list = staffMap.get(row.service_id) ?? [];
+      list.push(row.staff_id);
+      staffMap.set(row.service_id, list);
+    }
+
+    const enriched = (data ?? []).map((s) => ({
+      ...s,
+      assignedResourceIds: resMap.get(s.id) ?? [],
+      assignedStaffIds: staffMap.get(s.id) ?? [],
+    }));
+    return NextResponse.json({ data: enriched });
   } catch (err) {
     return toErrorResponse(err);
   }
@@ -49,6 +76,25 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Invalid service payload', issues: parsed.error.flatten().fieldErrors }, { status: 400 });
     }
     const admin = createServiceClient();
+
+    // Validate any assigned resources/staff belong strictly to THIS tenant
+    let validResourceIds: string[] = [];
+    if (parsed.data.assignedResourceIds && parsed.data.assignedResourceIds.length > 0) {
+      const { data: ownRes } = await admin.from('resources').select('id').eq('tenant_id', ctx.tenantId).in('id', parsed.data.assignedResourceIds);
+      validResourceIds = (ownRes ?? []).map((r) => r.id);
+      if (validResourceIds.length !== new Set(parsed.data.assignedResourceIds).size) {
+        return NextResponse.json({ error: 'One or more assigned resources do not belong to this workspace.' }, { status: 400 });
+      }
+    }
+    let validStaffIds: string[] = [];
+    if (parsed.data.assignedStaffIds && parsed.data.assignedStaffIds.length > 0) {
+      const { data: ownStaff } = await admin.from('staff_members').select('id').eq('tenant_id', ctx.tenantId).in('id', parsed.data.assignedStaffIds);
+      validStaffIds = (ownStaff ?? []).map((s) => s.id);
+      if (validStaffIds.length !== new Set(parsed.data.assignedStaffIds).size) {
+        return NextResponse.json({ error: 'One or more assigned staff members do not belong to this workspace.' }, { status: 400 });
+      }
+    }
+
     const { data, error } = await admin
       .from('booking_services')
       .insert({
@@ -68,8 +114,23 @@ export async function POST(request: NextRequest) {
       })
       .select('id, name, description, price_minor, currency, duration_minutes, payment_mode, booking_kind, meeting_type, is_active')
       .single();
-    if (error) return NextResponse.json({ error: 'Could not create service' }, { status: 500 });
-    return NextResponse.json({ data }, { status: 201 });
+    if (error || !data) return NextResponse.json({ error: 'Could not create service' }, { status: 500 });
+
+    if (validResourceIds.length > 0) {
+      await admin.from('resource_service_assignments').insert(
+        validResourceIds.map((rid) => ({ resource_id: rid, service_id: data.id }))
+      );
+    }
+    if (validStaffIds.length > 0) {
+      await admin.from('staff_service_assignments').insert(
+        validStaffIds.map((sid) => ({ staff_id: sid, service_id: data.id }))
+      );
+    }
+
+    return NextResponse.json(
+      { data: { ...data, assignedResourceIds: validResourceIds, assignedStaffIds: validStaffIds } },
+      { status: 201 }
+    );
   } catch (err) {
     return toErrorResponse(err);
   }

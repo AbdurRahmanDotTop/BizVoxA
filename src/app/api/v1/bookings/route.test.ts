@@ -23,8 +23,34 @@ vi.mock('@/lib/billing/feature-access', () => ({
   requireFeature: vi.fn(async () => TENANT_ID),
 }));
 
-vi.mock('@/lib/supabase/server', () => ({
-  createClient: vi.fn(async () => ({
+vi.mock('@/lib/booking/server-load', () => ({
+  loadBookingAvailabilityContext: vi.fn(async () => ({
+    timeZone: 'Asia/Kolkata',
+    rules: [],
+    exceptions: [],
+    allResources: [],
+    allStaff: [],
+    candidateResources: [],
+    candidateStaff: [],
+    activeBookings: [],
+    externalBusyIntervals: [],
+  })),
+}));
+
+vi.mock('@/lib/booking/contact-sync', () => ({
+  syncBookingContact: vi.fn(async () => ({ synced: true, contactId: '55555555-5555-4555-8555-555555555555', created: true, tagsAssigned: ['Booking', 'Appointment'] })),
+}));
+
+vi.mock('@/lib/booking/google-calendar', () => ({
+  syncBookingToGoogleCalendar: vi.fn(async () => ({ status: 'not_connected' })),
+}));
+
+vi.mock('@/lib/booking/notifications', () => ({
+  sendBookingNotifications: vi.fn(async () => ({ email: 'dry_run', whatsapp: 'skipped_not_connected' })),
+}));
+
+vi.mock('@/lib/supabase/service', () => ({
+  createServiceClient: vi.fn(() => ({
     from: (table: string) => {
       if (table === 'booking_services') {
         return {
@@ -37,14 +63,15 @@ vi.mock('@/lib/supabase/server', () => ({
           }),
         };
       }
-      throw new Error(`Unexpected table via user client: ${table}`);
-    },
-  })),
-}));
-
-vi.mock('@/lib/supabase/service', () => ({
-  createServiceClient: vi.fn(() => ({
-    from: (table: string) => {
+      if (table === 'tenants') {
+        return {
+          select: () => ({
+            eq: () => ({
+              single: async () => ({ data: { name: 'Test Clinic' }, error: null }),
+            }),
+          }),
+        };
+      }
       if (table === 'bookings') {
         return {
           insert: (payload: Record<string, unknown>) => {
@@ -77,9 +104,14 @@ describe('POST /api/v1/bookings', () => {
     lastInsertedPayload = null;
     mockServiceRow = {
       id: SERVICE_ID,
+      name: 'Consultation',
+      booking_kind: 'appointment',
+      meeting_type: 'in_person',
       price_minor: 150000, // INR 1500.00
       currency: 'INR',
       duration_minutes: 45,
+      buffer_before_minutes: 0,
+      buffer_after_minutes: 0,
       payment_mode: 'online_full',
       deposit_value: 0,
       hold_ttl_minutes: 10,
@@ -94,6 +126,7 @@ describe('POST /api/v1/bookings', () => {
         price_minor: 300000,
         currency: 'INR',
         hold_expires_at: '2027-01-10T09:50:00.000Z',
+        customer_email: null,
       },
       error: null,
     };

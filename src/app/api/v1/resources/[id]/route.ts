@@ -38,7 +38,8 @@ export async function DELETE(_req: NextRequest, context: { params: Promise<{ id:
     const { id } = await context.params;
     if (!z.string().uuid().safeParse(id).success) return NextResponse.json({ error: 'Invalid id' }, { status: 400 });
     const admin = createServiceClient();
-    await admin.from('resources').delete().eq('id', id).eq('tenant_id', ctx.tenantId);
+    const { data } = await admin.from('resources').delete().eq('id', id).eq('tenant_id', ctx.tenantId).select('id').maybeSingle();
+    if (!data) return NextResponse.json({ error: 'Resource not found' }, { status: 404 });
     return NextResponse.json({ ok: true });
   } catch (err) {
     return toErrorResponse(err);

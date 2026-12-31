@@ -5,7 +5,6 @@ import QRCode from 'qrcode';
 import {
   CalendarDays,
   CheckCircle2,
-  Clock,
   Copy,
   Download,
   ExternalLink,
@@ -20,6 +19,16 @@ import {
   Trash2,
   Users,
 } from 'lucide-react';
+import {
+  BookingRescheduleModal,
+  GoogleCalendarCard,
+  StaffManagementCard,
+  WorkingHoursAndHolidaysGrid,
+  type GoogleCalendarStatus,
+  type HolidayRow,
+  type ScheduleRuleRow,
+  type StaffRow,
+} from '@/components/bizvoxa/booking-schedule-panels';
 import { StatusBadge } from '@/components/bizvoxa/status-badge';
 import { useGlobalConfig } from '@/components/bizvoxa/global-config-provider';
 import { CurrencySelector } from '@/components/bizvoxa/currency-selector';
@@ -51,6 +60,8 @@ interface ServiceRow {
   booking_kind?: BookingKind;
   meeting_type: string;
   is_active?: boolean;
+  assignedResourceIds?: string[];
+  assignedStaffIds?: string[];
 }
 
 interface ResourceRow {
@@ -63,29 +74,23 @@ interface ResourceRow {
 
 interface BookingRow {
   id: string;
+  service_id?: string;
   service_name?: string;
   booking_kind?: BookingKind;
   meeting_type?: string;
+  resource_id?: string | null;
+  resource_name?: string | null;
+  staff_id?: string | null;
+  staff_name?: string | null;
   customer_name: string;
   customer_phone_e164: string;
+  customer_email?: string | null;
   starts_at: string;
   status: string;
   price_minor: number;
   currency: string;
-}
-
-interface ScheduleRuleRow {
-  id: string;
-  weekday: number;
-  start_hhmm: string;
-  end_hhmm: string;
-  slot_interval_minutes: number;
-}
-
-interface HolidayRow {
-  id: string;
-  blocked_range: string;
-  reason: string | null;
+  calendar_sync_status?: string;
+  calendar_sync_error?: string | null;
 }
 
 interface BookingSettingsPayload {
@@ -100,15 +105,17 @@ interface BookingSettingsPayload {
   config: BookingPageConfig;
 }
 
-const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-
 export function BookingsConsole() {
   const { currencies, defaultCurrency, selectedCurrency, formatMinor } = useGlobalConfig();
   const [services, setServices] = useState<ServiceRow[]>([]);
   const [resources, setResources] = useState<ResourceRow[]>([]);
+  const [staff, setStaff] = useState<StaffRow[]>([]);
   const [bookings, setBookings] = useState<BookingRow[]>([]);
   const [rules, setRules] = useState<ScheduleRuleRow[]>([]);
   const [holidays, setHolidays] = useState<HolidayRow[]>([]);
+  const [scheduleTz, setScheduleTz] = useState('Asia/Kolkata');
+  const [gcalStatus, setGcalStatus] = useState<GoogleCalendarStatus | null>(null);
+  const [rescheduleTarget, setRescheduleTarget] = useState<BookingRow | null>(null);
   const [settingsMeta, setSettingsMeta] = useState<BookingSettingsPayload | null>(null);
   const [pageConfig, setPageConfig] = useState<BookingPageConfig>(DEFAULT_BOOKING_PAGE_CONFIG);
   const [qrPngUrl, setQrPngUrl] = useState<string>('');
@@ -119,14 +126,6 @@ export function BookingsConsole() {
 
   const { busyKey, isBusy, feedback, setFeedback, clearFeedback, runAction } = useAdminAction();
 
-  // Schedule state
-  const [ruleWeekday, setRuleWeekday] = useState('1');
-  const [ruleStart, setRuleStart] = useState('10:00');
-  const [ruleEnd, setRuleEnd] = useState('18:00');
-  const [ruleInterval, setRuleInterval] = useState('60');
-  const [holidayDate, setHolidayDate] = useState('');
-  const [holidayReason, setHolidayReason] = useState('Holiday / Unavailable');
-
   // Create Service state
   const [serviceName, setServiceName] = useState('');
   const [serviceDesc, setServiceDesc] = useState('');
@@ -136,6 +135,8 @@ export function BookingsConsole() {
   const [serviceCurrency, setServiceCurrency] = useState(selectedCurrency || defaultCurrency);
   const [serviceDuration, setServiceDuration] = useState('30');
   const [servicePaymentMode, setServicePaymentMode] = useState('none');
+  const [serviceResIds, setServiceResIds] = useState<string[]>([]);
+  const [serviceStaffIds, setServiceStaffIds] = useState<string[]>([]);
 
   // Edit / Delete Service modal state
   const [editSvc, setEditSvc] = useState<ServiceRow | null>(null);
@@ -147,6 +148,8 @@ export function BookingsConsole() {
   const [editSvcCurrency, setEditSvcCurrency] = useState('INR');
   const [editSvcDuration, setEditSvcDuration] = useState('30');
   const [editSvcActive, setEditSvcActive] = useState(true);
+  const [editSvcResIds, setEditSvcResIds] = useState<string[]>([]);
+  const [editSvcStaffIds, setEditSvcStaffIds] = useState<string[]>([]);
   const [confirmDeleteSvc, setConfirmDeleteSvc] = useState<ServiceRow | null>(null);
 
   // Resource state
@@ -200,26 +203,33 @@ export function BookingsConsole() {
   }, []);
 
   const fetchAll = useCallback(async () => {
-    const [sRes, rRes, bRes, schRes, setRes] = await Promise.all([
+    const [sRes, rRes, stfRes, bRes, schRes, setRes, gcalRes] = await Promise.all([
       fetch('/api/v1/services', { cache: 'no-store' }),
       fetch('/api/v1/resources', { cache: 'no-store' }),
+      fetch('/api/v1/staff', { cache: 'no-store' }),
       fetch('/api/v1/bookings', { cache: 'no-store' }),
       fetch('/api/v1/booking-schedules', { cache: 'no-store' }),
       fetch('/api/v1/booking-settings', { cache: 'no-store' }),
+      fetch('/api/v1/booking-calendar', { cache: 'no-store' }),
     ]);
     if (sRes.ok) setServices(((await sRes.json()) as { data?: ServiceRow[] }).data ?? []);
     if (rRes.ok) setResources(((await rRes.json()) as { data?: ResourceRow[] }).data ?? []);
+    if (stfRes.ok) setStaff(((await stfRes.json()) as { data?: StaffRow[] }).data ?? []);
     if (bRes.ok) setBookings(((await bRes.json()) as { data?: BookingRow[] }).data ?? []);
     if (schRes.ok) {
-      const sch = (await schRes.json()) as { rules?: ScheduleRuleRow[]; holidays?: HolidayRow[] };
+      const sch = (await schRes.json()) as { rules?: ScheduleRuleRow[]; holidays?: HolidayRow[]; timeZone?: string };
       setRules(sch.rules ?? []);
       setHolidays(sch.holidays ?? []);
+      if (sch.timeZone) setScheduleTz(sch.timeZone);
     }
     if (setRes.ok) {
       const meta = (await setRes.json()) as BookingSettingsPayload;
       setSettingsMeta(meta);
       setPageConfig(meta.config);
       void generateQrForUrl(meta.bookingUrl);
+    }
+    if (gcalRes.ok) {
+      setGcalStatus((await gcalRes.json()) as GoogleCalendarStatus);
     }
     if (!sRes.ok && !rRes.ok && !bRes.ok && !setRes.ok) {
       setFeedback({ tone: 'err', text: 'Booking API returned an error. Ensure your workspace has active booking access.' });
@@ -231,6 +241,16 @@ export function BookingsConsole() {
     async function init() {
       try {
         await fetchAll();
+        if (!cancelled && typeof window !== 'undefined') {
+          const gcalParam = new URLSearchParams(window.location.search).get('gcal');
+          const reason = new URLSearchParams(window.location.search).get('reason');
+          if (gcalParam === 'connected') setFeedback({ tone: 'ok', text: 'Google Calendar connected successfully.' });
+          else if (gcalParam === 'not_configured') {
+            setFeedback({ tone: 'err', text: 'Google OAuth credentials (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET) are not configured on the server yet.' });
+          } else if (gcalParam === 'error') {
+            setFeedback({ tone: 'err', text: `Google Calendar connection error: ${reason ?? 'cancelled'}` });
+          }
+        }
       } catch {
         if (!cancelled) setFeedback({ tone: 'err', text: 'Unable to reach booking API endpoints.' });
       } finally {
@@ -312,6 +332,8 @@ export function BookingsConsole() {
             currency: serviceCurrency,
             durationMinutes: Number(serviceDuration || '30'),
             paymentMode: servicePaymentMode,
+            assignedResourceIds: serviceResIds,
+            assignedStaffIds: serviceStaffIds,
           }),
         });
         await readApiJson(res, 'Could not create service');
@@ -323,6 +345,8 @@ export function BookingsConsole() {
     if (ok) {
       setServiceName('');
       setServiceDesc('');
+      setServiceResIds([]);
+      setServiceStaffIds([]);
     }
   }
 
@@ -336,6 +360,8 @@ export function BookingsConsole() {
     setEditSvcCurrency(s.currency);
     setEditSvcDuration(String(s.duration_minutes));
     setEditSvcActive(s.is_active !== false);
+    setEditSvcResIds(s.assignedResourceIds ?? []);
+    setEditSvcStaffIds(s.assignedStaffIds ?? []);
   }
 
   async function handleUpdateService(e: React.FormEvent) {
@@ -357,6 +383,8 @@ export function BookingsConsole() {
             currency: editSvcCurrency,
             durationMinutes: Number(editSvcDuration || '30'),
             isActive: editSvcActive,
+            assignedResourceIds: editSvcResIds,
+            assignedStaffIds: editSvcStaffIds,
           }),
         });
         await readApiJson(res, 'Could not update service');
@@ -426,50 +454,6 @@ export function BookingsConsole() {
     if (ok) setConfirmDeleteRes(null);
   }
 
-  async function handleAddRule(e: React.FormEvent) {
-    e.preventDefault();
-    await runAction(
-      'rule:add',
-      'Saving working hours window...',
-      async () => {
-        const res = await fetch('/api/v1/booking-schedules', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            kind: 'rule',
-            weekday: Number(ruleWeekday),
-            startHhmm: ruleStart,
-            endHhmm: ruleEnd,
-            slotIntervalMinutes: Number(ruleInterval),
-          }),
-        });
-        await readApiJson(res, 'Could not save working hours');
-        await fetchAll();
-      },
-      'Working hours window saved.'
-    );
-  }
-
-  async function handleAddHoliday(e: React.FormEvent) {
-    e.preventDefault();
-    const ok = await runAction(
-      'holiday:add',
-      'Blocking date...',
-      async () => {
-        const res = await fetch('/api/v1/booking-schedules', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ kind: 'holiday', dateIso: holidayDate, reason: holidayReason }),
-        });
-        await readApiJson(res, 'Could not block holiday date');
-        await fetchAll();
-        return true;
-      },
-      'Holiday / blocked date saved.'
-    );
-    if (ok) setHolidayDate('');
-  }
-
   async function handleTransition(id: string, toStatus: string) {
     await runAction(
       `bk:${id}:${toStatus}`,
@@ -485,6 +469,32 @@ export function BookingsConsole() {
       },
       `Booking updated to ${toStatus}.`
     );
+  }
+
+  async function handleRescheduleSubmit(payload: {
+    startsAtIso: string;
+    resourceId: string | null;
+    staffId: string | null;
+    reason: string;
+  }) {
+    if (!rescheduleTarget) return;
+    const target = rescheduleTarget;
+    const ok = await runAction(
+      `bk:resched:${target.id}`,
+      `Rescheduling ${target.customer_name}...`,
+      async () => {
+        const res = await fetch(`/api/v1/bookings/${target.id}/reschedule`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        await readApiJson(res, 'Could not reschedule booking');
+        await fetchAll();
+        return true;
+      },
+      `Rescheduled ${target.customer_name} & updated availability.`
+    );
+    if (ok) setRescheduleTarget(null);
   }
 
   async function handleValidateFlow() {
@@ -798,6 +808,49 @@ export function BookingsConsole() {
                 <option value="pay_later">Pay later</option>
               </select>
             </label>
+            {(resources.length > 0 || staff.length > 0) && (
+              <div className="sm:col-span-2 grid gap-2 rounded-lg border border-border bg-muted/20 p-2.5 sm:grid-cols-2">
+                {resources.length > 0 && (
+                  <div className="text-[11px]">
+                    <p className="mb-1 font-semibold text-foreground">Assign Seats / Rooms <span className="font-normal text-muted-foreground">(empty = all)</span></p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {resources.map((r) => (
+                        <label key={r.id} className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-0.5">
+                          <input
+                            type="checkbox"
+                            checked={serviceResIds.includes(r.id)}
+                            onChange={(e) =>
+                              setServiceResIds((prev) => (e.target.checked ? [...prev, r.id] : prev.filter((id) => id !== r.id)))
+                            }
+                          />
+                          {r.name}
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {staff.length > 0 && (
+                  <div className="text-[11px]">
+                    <p className="mb-1 font-semibold text-foreground">Assign Staff <span className="font-normal text-muted-foreground">(empty = all)</span></p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {staff.map((st) => (
+                        <label key={st.id} className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-0.5">
+                          <input
+                            type="checkbox"
+                            checked={serviceStaffIds.includes(st.id)}
+                            onChange={(e) =>
+                              setServiceStaffIds((prev) => (e.target.checked ? [...prev, st.id] : prev.filter((id) => id !== st.id)))
+                            }
+                          />
+                          {st.display_name}
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="sm:col-span-2">
               <button
                 type="submit"
@@ -964,20 +1017,38 @@ export function BookingsConsole() {
         </section>
       </div>
 
-      {/* Upcoming Bookings Table w/ WhatsApp Confirmation Sharing */}
+      {/* Staff Management + Google Calendar Sync */}
+      <div className="grid gap-6 lg:grid-cols-2">
+        <StaffManagementCard
+          staff={staff}
+          isBusy={isBusy}
+          busyKey={busyKey}
+          runAction={runAction}
+          onReload={fetchAll}
+        />
+        <GoogleCalendarCard
+          status={gcalStatus}
+          isBusy={isBusy}
+          busyKey={busyKey}
+          runAction={runAction}
+          onReload={fetchAll}
+        />
+      </div>
+
+      {/* Upcoming Bookings Table w/ Email, Resource/Staff, GCal sync, Reschedule & WhatsApp */}
       <section className="rounded-xl border border-border bg-card p-5">
         <div className="flex items-center gap-2">
           <CalendarDays className="h-4 w-4 text-[#006B5C]" aria-hidden="true" />
           <h2 className="text-base font-semibold text-foreground">Upcoming Bookings ({visibleBookings.length})</h2>
         </div>
         <div className="mt-3 overflow-x-auto" tabIndex={0} aria-label="Upcoming bookings table">
-          <table className="w-full min-w-[760px] text-left text-sm">
+          <table className="w-full min-w-[900px] text-left text-sm">
             <thead className="border-b border-border text-xs uppercase text-muted-foreground">
               <tr>
                 <th className="py-2 pr-4">Customer</th>
-                <th className="py-2 pr-4">Service / Kind</th>
+                <th className="py-2 pr-4">Service / Resource</th>
                 <th className="py-2 pr-4">Start (IST)</th>
-                <th className="py-2 pr-4">Status</th>
+                <th className="py-2 pr-4">Status / Sync</th>
                 <th className="py-2 pr-4">Amount</th>
                 <th className="py-2">Actions</th>
               </tr>
@@ -997,6 +1068,7 @@ export function BookingsConsole() {
                       timeStyle: 'short',
                       timeZone: 'Asia/Kolkata',
                     }) + ' IST';
+                  const assignedLabel = [b.resource_name, b.staff_name].filter(Boolean).join(' · ');
                   const waConfirmUrl = buildWhatsAppShareUrl({
                     phone: b.customer_phone_e164,
                     message: buildBookingConfirmationMessage({
@@ -1008,7 +1080,7 @@ export function BookingsConsole() {
                       startsAtLabel: startsLabel,
                       status: b.status,
                       amountLabel: b.price_minor === 0 ? 'Free' : formatMinor(b.price_minor, b.currency),
-                      customNote: pageConfig.confirmationMessage,
+                      customNote: [assignedLabel ? `Assigned: ${assignedLabel}` : null, pageConfig.confirmationMessage].filter(Boolean).join('\n'),
                     }),
                   });
                   return (
@@ -1016,15 +1088,39 @@ export function BookingsConsole() {
                       <td className="py-2.5 pr-4">
                         <p className="font-medium text-foreground">{b.customer_name}</p>
                         <p className="font-mono text-xs text-muted-foreground">{b.customer_phone_e164}</p>
+                        {b.customer_email && <p className="text-[11px] text-muted-foreground">{b.customer_email}</p>}
                       </td>
                       <td className="py-2.5 pr-4">
                         <p className="text-xs font-medium text-foreground">{b.service_name ?? 'Booking'}</p>
-                        <span className="mt-0.5 inline-flex rounded-full bg-muted px-2 py-0.5 text-[10px] font-semibold capitalize text-foreground">
-                          {b.booking_kind ?? 'appointment'}
-                        </span>
+                        <div className="mt-0.5 flex flex-wrap gap-1">
+                          <span className="inline-flex rounded-full bg-muted px-2 py-0.5 text-[10px] font-semibold capitalize text-foreground">
+                            {b.booking_kind ?? 'appointment'}
+                          </span>
+                          {assignedLabel && (
+                            <span className="inline-flex rounded-full bg-[#E6F4EE] px-2 py-0.5 text-[10px] font-semibold text-[#00473D]">
+                              {assignedLabel}
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="py-2.5 pr-4 font-mono text-xs text-foreground">{startsLabel}</td>
-                      <td className="py-2.5 pr-4 font-mono text-xs text-foreground">{b.status}</td>
+                      <td className="py-2.5 pr-4">
+                        <p className="font-mono text-xs text-foreground">{b.status}</p>
+                        {b.calendar_sync_status && b.calendar_sync_status !== 'not_connected' && (
+                          <span
+                            title={b.calendar_sync_error ?? undefined}
+                            className={`mt-0.5 inline-flex rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                              b.calendar_sync_status === 'synced'
+                                ? 'bg-[#E6F4EE] text-[#00473D]'
+                                : b.calendar_sync_status === 'error'
+                                  ? 'bg-[#FFEDE9] text-[#5D1807]'
+                                  : 'bg-muted text-muted-foreground'
+                            }`}
+                          >
+                            GCal: {b.calendar_sync_status}
+                          </span>
+                        )}
+                      </td>
                       <td className="py-2.5 pr-4 font-mono text-xs text-foreground">
                         {b.price_minor === 0 ? 'Free' : formatMinor(b.price_minor, b.currency)}
                       </td>
@@ -1038,6 +1134,16 @@ export function BookingsConsole() {
                           >
                             <MessageCircle className="h-3 w-3" aria-hidden="true" />WhatsApp
                           </a>
+                          {!['cancelled', 'expired', 'completed', 'refunded'].includes(b.status) && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => setRescheduleTarget(b)}
+                              className="rounded border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-60"
+                            >
+                              Reschedule
+                            </button>
+                          )}
                           <button type="button" disabled={isBusy} onClick={() => void handleTransition(b.id, 'confirmed')} className="rounded border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-60">Confirm</button>
                           <button type="button" disabled={isBusy} onClick={() => void handleTransition(b.id, 'checked_in')} className="rounded border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-60">Check in</button>
                           <button type="button" disabled={isBusy} onClick={() => void handleTransition(b.id, 'cancelled')} className="rounded border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-60">Cancel</button>
@@ -1052,52 +1158,27 @@ export function BookingsConsole() {
         </div>
       </section>
 
-      {/* Working Hours & Holidays */}
-      <div className="grid gap-6 lg:grid-cols-2">
-        <section className="rounded-xl border border-border bg-card p-5">
-          <div className="flex items-center gap-2">
-            <Clock className="h-4 w-4 text-[#006B5C]" aria-hidden="true" />
-            <h2 className="text-base font-semibold text-foreground">Working Days &amp; Hours ({rules.length})</h2>
-          </div>
-          <form onSubmit={(e) => void handleAddRule(e)} className="mt-3 grid gap-2 sm:grid-cols-4">
-            <select aria-label="Working weekday" value={ruleWeekday} onChange={(e) => setRuleWeekday(e.target.value)} className="rounded-md border border-border bg-background px-2.5 py-1.5 text-xs">
-              {WEEKDAYS.map((d, idx) => <option key={d} value={idx}>{d}</option>)}
-            </select>
-            <input type="time" aria-label="Start time" value={ruleStart} onChange={(e) => setRuleStart(e.target.value)} className="rounded-md border border-border bg-background px-2.5 py-1.5 text-xs" />
-            <input type="time" aria-label="End time" value={ruleEnd} onChange={(e) => setRuleEnd(e.target.value)} className="rounded-md border border-border bg-background px-2.5 py-1.5 text-xs" />
-            <input type="number" min={15} max={240} aria-label="Slot interval minutes" value={ruleInterval} onChange={(e) => setRuleInterval(e.target.value)} placeholder="mins" className="rounded-md border border-border bg-background px-2.5 py-1.5 text-xs" />
-            <button type="submit" disabled={isBusy} className="sm:col-span-4 rounded-md bg-[#006B5C] px-3 py-1.5 text-xs font-semibold text-white">Add Working Window</button>
-          </form>
-          <ul className="mt-3 divide-y divide-border text-xs">
-            {rules.length === 0 ? <li className="py-2 text-muted-foreground">Default fallback Mon–Sat 10:00–18:00 IST until custom rules added.</li> : rules.map((r) => (
-              <li key={r.id} className="flex items-center justify-between py-2">
-                <span><strong>{WEEKDAYS[r.weekday]}</strong> · {r.start_hhmm} – {r.end_hhmm} (step {r.slot_interval_minutes}m)</span>
-                <button type="button" aria-label="Delete rule" onClick={() => void fetch(`/api/v1/booking-schedules?kind=rule&id=${r.id}`, { method: 'DELETE' }).then(() => fetchAll())} className="rounded border border-border p-1 text-[#BA1A1A]"><Trash2 className="h-3 w-3" aria-hidden="true" /></button>
-              </li>
-            ))}
-          </ul>
-        </section>
+      {/* Mon–Sun Working Hours & Single/Range/Slot Holidays w/ Conflict Detection */}
+      <WorkingHoursAndHolidaysGrid
+        rules={rules}
+        holidays={holidays}
+        resources={resources}
+        staff={staff}
+        timeZone={scheduleTz}
+        isBusy={isBusy}
+        runAction={runAction}
+        onReload={fetchAll}
+      />
 
-        <section className="rounded-xl border border-border bg-card p-5">
-          <div className="flex items-center gap-2">
-            <CalendarDays className="h-4 w-4 text-[#006B5C]" aria-hidden="true" />
-            <h2 className="text-base font-semibold text-foreground">Holidays &amp; Blocked Dates ({holidays.length})</h2>
-          </div>
-          <form onSubmit={(e) => void handleAddHoliday(e)} className="mt-3 grid gap-2 sm:grid-cols-3">
-            <input required type="date" aria-label="Holiday date" value={holidayDate} onChange={(e) => setHolidayDate(e.target.value)} className="rounded-md border border-border bg-background px-2.5 py-1.5 text-xs" />
-            <input value={holidayReason} onChange={(e) => setHolidayReason(e.target.value)} placeholder="Reason" aria-label="Holiday reason" className="rounded-md border border-border bg-background px-2.5 py-1.5 text-xs sm:col-span-2" />
-            <button type="submit" disabled={isBusy} className="sm:col-span-3 rounded-md bg-[#101828] px-3 py-1.5 text-xs font-semibold text-white">Block Date</button>
-          </form>
-          <ul className="mt-3 divide-y divide-border text-xs">
-            {holidays.length === 0 ? <li className="py-2 text-muted-foreground">No holidays/blocked dates configured.</li> : holidays.map((h) => (
-              <li key={h.id} className="flex items-center justify-between py-2">
-                <span><strong className="font-mono">{h.blocked_range.slice(1, 12)}</strong> · {h.reason}</span>
-                <button type="button" aria-label="Remove holiday" onClick={() => void fetch(`/api/v1/booking-schedules?kind=holiday&id=${h.id}`, { method: 'DELETE' }).then(() => fetchAll())} className="rounded border border-border p-1 text-[#BA1A1A]"><Trash2 className="h-3 w-3" aria-hidden="true" /></button>
-              </li>
-            ))}
-          </ul>
-        </section>
-      </div>
+      <BookingRescheduleModal
+        booking={rescheduleTarget}
+        tenantSlug={settingsMeta?.slug ?? ''}
+        resources={resources}
+        staff={staff}
+        busy={Boolean(rescheduleTarget && busyKey === `bk:resched:${rescheduleTarget.id}`)}
+        onClose={() => setRescheduleTarget(null)}
+        onSubmit={handleRescheduleSubmit}
+      />
 
       {/* Meta WhatsApp Flows Validator */}
       <section className="rounded-xl border border-border bg-card p-6">
@@ -1264,6 +1345,48 @@ export function BookingsConsole() {
             Duration (mins)
             <input type="number" min={5} max={1440} value={editSvcDuration} onChange={(e) => setEditSvcDuration(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 text-sm" />
           </label>
+          {(resources.length > 0 || staff.length > 0) && (
+            <div className="sm:col-span-2 grid gap-2 rounded-lg border border-border bg-muted/20 p-2.5 sm:grid-cols-2">
+              {resources.length > 0 && (
+                <div className="text-[11px]">
+                  <p className="mb-1 font-semibold text-foreground">Assigned Seats / Rooms <span className="font-normal text-muted-foreground">(empty = all)</span></p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {resources.map((r) => (
+                      <label key={r.id} className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-0.5">
+                        <input
+                          type="checkbox"
+                          checked={editSvcResIds.includes(r.id)}
+                          onChange={(e) =>
+                            setEditSvcResIds((prev) => (e.target.checked ? [...prev, r.id] : prev.filter((id) => id !== r.id)))
+                          }
+                        />
+                        {r.name}
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {staff.length > 0 && (
+                <div className="text-[11px]">
+                  <p className="mb-1 font-semibold text-foreground">Assigned Staff <span className="font-normal text-muted-foreground">(empty = all)</span></p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {staff.map((st) => (
+                      <label key={st.id} className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-0.5">
+                        <input
+                          type="checkbox"
+                          checked={editSvcStaffIds.includes(st.id)}
+                          onChange={(e) =>
+                            setEditSvcStaffIds((prev) => (e.target.checked ? [...prev, st.id] : prev.filter((id) => id !== st.id)))
+                          }
+                        />
+                        {st.display_name}
+                      </label>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
           <label className="flex items-center gap-2 text-xs font-medium sm:col-span-2">
             <input type="checkbox" checked={editSvcActive} onChange={(e) => setEditSvcActive(e.target.checked)} />
             Active &amp; visible on public booking link / WhatsApp

@@ -20,6 +20,11 @@ import { createServiceClient } from '@/lib/supabase/service';
 import { formatMinorAmount, getGlobalCurrencyConfig } from '@/lib/currency/global';
 import { computeBookingPayableMinor, generatePublicBookingToken } from '@/lib/booking/engine';
 import { normalizeToE164 } from '@/lib/crm/routing-and-export';
+import { parseTstzRange } from '@/lib/booking/availability';
+import { syncBookingContact } from '@/lib/booking/contact-sync';
+import { syncBookingToGoogleCalendar } from '@/lib/booking/google-calendar';
+
+export { parseTstzRange };
 
 const TRIGGER_RE = /\b(book|booking|appointment|meeting|reserve|slot|schedule)\b/i;
 const HINDI_TRIGGERS = ['अपॉइंटमेंट', 'बुक', 'मीटिंग', 'स्लॉट'];
@@ -42,16 +47,6 @@ export function isBookingTrigger(text: string, interactiveReplyId?: string | nul
   if (interactiveReplyId && interactiveReplyId.startsWith('bvx_bk:')) return true;
   const trimmed = text.trim();
   return TRIGGER_RE.test(trimmed) || HINDI_TRIGGERS.some((w) => trimmed.includes(w));
-}
-
-/** Parses Postgres tstzrange `[start,end)` into epoch ms tuple safely. */
-export function parseTstzRange(rangeStr: string): [number, number] | null {
-  const m = rangeStr.match(/^[\[(]"?([^",]+)"?,\s*"?([^"\])]+)"?[\])]$/);
-  if (!m) return null;
-  const start = Date.parse(m[1]);
-  const end = Date.parse(m[2]);
-  if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
-  return [start, end];
 }
 
 function hhmmToMinutes(hhmm: string): number {
@@ -626,6 +621,29 @@ export async function dispatchInboundToWaBooking(input: {
         step: 'completed',
         updated_at: nowIso,
       }).eq('id', activeSession.id);
+
+      // Sync customer contact + tags (Booking, Appointment/Meeting) without duplicating
+      void syncBookingContact({
+        tenantId,
+        name: activeSession.collected_name || 'Customer',
+        phoneE164: activeSession.collected_phone_e164 || input.customerPhoneE164,
+        bookingKind: (svc as { booking_kind?: string }).booking_kind ?? 'appointment',
+        meetingType: (svc as { meeting_type?: string }).meeting_type ?? 'in_person',
+      });
+
+      if (booking.status === 'confirmed') {
+        void syncBookingToGoogleCalendar({
+          tenantId,
+          bookingId: booking.id,
+          action: 'upsert',
+          summary: `${svc.name} — ${activeSession.collected_name || 'Customer'}`,
+          description: `WhatsApp Booking Ref: ${booking.id.slice(0, 8).toUpperCase()}\nPhone: ${activeSession.collected_phone_e164 || input.customerPhoneE164}\nResource: ${resRow?.name ?? 'Standard Slot'}`,
+          startsAtIso: booking.starts_at,
+          endsAtIso: booking.ends_at,
+          timeZone: 'Asia/Kolkata',
+          attendeeName: activeSession.collected_name || 'Customer',
+        });
+      }
 
       const startFmt = new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeZone: 'Asia/Kolkata' }).format(new Date(booking.starts_at));
       const timeFmt = `${new Intl.DateTimeFormat('en-IN', { timeStyle: 'short', timeZone: 'Asia/Kolkata' }).format(new Date(booking.starts_at))} – ${new Intl.DateTimeFormat('en-IN', { timeStyle: 'short', timeZone: 'Asia/Kolkata' }).format(new Date(booking.ends_at))}`;

@@ -39,6 +39,15 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Invalid resource payload', issues: parsed.error.flatten().fieldErrors }, { status: 400 });
     }
     const admin = createServiceClient();
+    if (parsed.data.locationId) {
+      const { data: loc } = await admin
+        .from('locations')
+        .select('id')
+        .eq('id', parsed.data.locationId)
+        .eq('tenant_id', ctx.tenantId)
+        .maybeSingle();
+      if (!loc) return NextResponse.json({ error: 'Selected location does not belong to this workspace.' }, { status: 400 });
+    }
     const { data, error } = await admin
       .from('resources')
       .insert({

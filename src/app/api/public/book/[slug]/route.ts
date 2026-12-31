@@ -9,13 +9,20 @@ import {
   buildWhatsAppShareUrl,
   parseBookingPageConfig,
 } from '@/lib/booking/share';
+import { verifyBookingWindowAvailability } from '@/lib/booking/availability';
+import { loadBookingAvailabilityContext } from '@/lib/booking/server-load';
+import { syncBookingContact } from '@/lib/booking/contact-sync';
+import { syncBookingToGoogleCalendar } from '@/lib/booking/google-calendar';
+import { sendBookingNotifications } from '@/lib/booking/notifications';
 
 const PublicBookSchema = z.object({
   serviceId: z.string().uuid(),
   resourceId: z.string().uuid().optional(),
   staffId: z.string().uuid().optional(),
-  customerName: z.string().trim().min(2).max(160),
-  customerPhone: z.string().trim().min(7).max(24),
+  customerName: z.string().trim().min(2, 'Full name is required (min 2 characters).').max(160),
+  customerPhone: z.string().trim().min(7, 'Phone number is required.').max(24),
+  customerEmail: z.string().trim().email('Please enter a valid email address.').max(160),
+  notes: z.string().trim().max(500).optional(),
   startsAtIso: z.string().datetime(),
   quantity: z.number().int().min(1).max(20).default(1),
   idempotencyKey: z.string().trim().min(8).max(128).optional(),
@@ -29,8 +36,9 @@ function hasLiveSupabase(): boolean {
 
 /**
  * Public Business Booking API (`/api/public/book/[slug]`).
- * Shares the EXACT same PostgreSQL `booking_services`, `resources`, and atomic GiST
- * exclusion constraint (`23P01`) as WhatsApp chat and Flows — NEVER trusts client prices!
+ * Shares the EXACT same PostgreSQL `booking_services`, `resources`, `staff_members`,
+ * `availability_rules`, `availability_exceptions`, and atomic GiST exclusion guards
+ * (`23P01` on BOTH `resource_id` and `staff_id`) as WhatsApp & dashboard bookings.
  */
 export async function GET(
   _request: NextRequest,
@@ -38,7 +46,7 @@ export async function GET(
 ) {
   const { slug } = await context.params;
   if (!hasLiveSupabase()) {
-    return NextResponse.json({ found: false, services: [], resources: [], locations: [] });
+    return NextResponse.json({ found: false, services: [], resources: [], staff: [], locations: [] });
   }
 
   const admin = createServiceClient();
@@ -53,7 +61,7 @@ export async function GET(
     return NextResponse.json({ found: false, error: 'Business booking page not found.' }, { status: 404 });
   }
 
-  const [servicesRes, resourcesRes, locationsRes, settingsRes, waRes] = await Promise.all([
+  const [servicesRes, resourcesRes, staffRes, locationsRes, rulesRes, settingsRes, waRes] = await Promise.all([
     admin
       .from('booking_services')
       .select('id, name, description, price_minor, currency, duration_minutes, payment_mode, deposit_value, booking_kind, meeting_type')
@@ -67,10 +75,22 @@ export async function GET(
       .eq('is_active', true)
       .order('name', { ascending: true }),
     admin
+      .from('staff_members')
+      .select('id, display_name, role_title, location_id')
+      .eq('tenant_id', tenant.id)
+      .eq('is_active', true)
+      .order('display_name', { ascending: true }),
+    admin
       .from('locations')
       .select('id, name, address, timezone')
       .eq('tenant_id', tenant.id)
       .eq('is_active', true),
+    admin
+      .from('availability_rules')
+      .select('weekday')
+      .eq('tenant_id', tenant.id)
+      .is('resource_id', null)
+      .is('staff_id', null),
     admin
       .from('tenant_settings')
       .select('booking_config, business_phone_e164, timezone')
@@ -99,12 +119,16 @@ export async function GET(
     return true;
   });
 
+  const configuredDays = Array.from(new Set((rulesRes.data ?? []).map((r) => r.weekday))).sort();
+  const workingDays = configuredDays.length > 0 ? configuredDays : [1, 2, 3, 4, 5, 6];
+
   return NextResponse.json({
     found: true,
     business: {
       name: tenant.name,
       slug: tenant.slug,
       timezone: settingsRes.data?.timezone ?? 'Asia/Kolkata',
+      workingDays,
       bookingConfig,
       whatsappNumber,
       waBookingUrl: whatsappNumber
@@ -113,6 +137,7 @@ export async function GET(
     },
     services,
     resources: resourcesRes.data ?? [],
+    staff: staffRes.data ?? [],
     locations: locationsRes.data ?? [],
   });
 }
@@ -127,7 +152,10 @@ export async function POST(
   const { slug } = await context.params;
   const parsed = PublicBookSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) {
-    return NextResponse.json({ error: 'Invalid booking request', issues: parsed.error.flatten().fieldErrors }, { status: 400 });
+    return NextResponse.json(
+      { error: 'Please complete Full Name, valid Phone Number, valid Email Address, and Time Slot.', issues: parsed.error.flatten().fieldErrors },
+      { status: 400 }
+    );
   }
 
   const phoneE164 = normalizeToE164(parsed.data.customerPhone, 'IN');
@@ -150,11 +178,11 @@ export async function POST(
   const [{ data: service }, { data: settingsRow }, { data: waRow }] = await Promise.all([
     admin
       .from('booking_services')
-      .select('id, name, booking_kind, meeting_type, price_minor, currency, duration_minutes, payment_mode, deposit_value, hold_ttl_minutes, is_active')
+      .select('id, name, booking_kind, meeting_type, price_minor, currency, duration_minutes, buffer_before_minutes, buffer_after_minutes, payment_mode, deposit_value, hold_ttl_minutes, is_active')
       .eq('tenant_id', tenant.id)
       .eq('id', parsed.data.serviceId)
       .maybeSingle(),
-    admin.from('tenant_settings').select('booking_config, business_phone_e164').eq('tenant_id', tenant.id).maybeSingle(),
+    admin.from('tenant_settings').select('booking_config, business_phone_e164, timezone').eq('tenant_id', tenant.id).maybeSingle(),
     admin.from('wa_connections').select('display_phone_number').eq('tenant_id', tenant.id).eq('status', 'connected').limit(1).maybeSingle(),
   ]);
 
@@ -162,21 +190,67 @@ export async function POST(
     return NextResponse.json({ error: 'Selected service is unavailable.' }, { status: 404 });
   }
 
-  // Guard against cross-tenant resource injection
+  const tz = settingsRow?.timezone || 'Asia/Kolkata';
+
+  // Strict cross-tenant injection guards for BOTH resourceId AND staffId
+  let resourceName: string | null = null;
   if (parsed.data.resourceId) {
     const { data: resRow } = await admin
       .from('resources')
-      .select('id')
+      .select('id, name')
       .eq('id', parsed.data.resourceId)
       .eq('tenant_id', tenant.id)
       .eq('is_active', true)
       .maybeSingle();
-    if (!resRow) return NextResponse.json({ error: 'Selected resource/seat is invalid.' }, { status: 400 });
+    if (!resRow) return NextResponse.json({ error: 'Selected seat/room is invalid.' }, { status: 400 });
+    resourceName = resRow.name;
+  }
+  let staffName: string | null = null;
+  if (parsed.data.staffId) {
+    const { data: stfRow } = await admin
+      .from('staff_members')
+      .select('id, display_name')
+      .eq('id', parsed.data.staffId)
+      .eq('tenant_id', tenant.id)
+      .eq('is_active', true)
+      .maybeSingle();
+    if (!stfRow) return NextResponse.json({ error: 'Selected staff member is invalid.' }, { status: 400 });
+    staffName = stfRow.display_name;
   }
 
   const startMs = Date.parse(parsed.data.startsAtIso);
   if (!Number.isFinite(startMs) || startMs < Date.now() - 60_000) {
     return NextResponse.json({ error: 'Please select a future booking time slot.' }, { status: 400 });
+  }
+
+  // Final real-time availability verification before inserting (rules, holidays, bookings, capacity, GCal)
+  const availCtx = await loadBookingAvailabilityContext({
+    tenantId: tenant.id,
+    serviceId: service.id,
+    windowStartIso: new Date(startMs - 6 * 3600_000).toISOString(),
+    windowEndIso: new Date(startMs + (service.duration_minutes + 360) * 60_000).toISOString(),
+    includeGoogleBusy: true,
+  });
+
+  const availCheck = verifyBookingWindowAvailability({
+    startsAtIso: parsed.data.startsAtIso,
+    durationMinutes: service.duration_minutes,
+    bufferBeforeMinutes: service.buffer_before_minutes ?? 0,
+    bufferAfterMinutes: service.buffer_after_minutes ?? 0,
+    quantity: parsed.data.quantity,
+    resourceId: parsed.data.resourceId ?? null,
+    staffId: parsed.data.staffId ?? null,
+    timeZone: tz,
+    rules: availCtx.rules,
+    exceptions: availCtx.exceptions,
+    candidateResources: availCtx.candidateResources,
+    candidateStaff: availCtx.candidateStaff,
+    activeBookings: availCtx.activeBookings,
+    externalBusyIntervals: availCtx.externalBusyIntervals,
+  });
+
+  if (!availCheck.ok) {
+    return NextResponse.json({ error: availCheck.reason, code: availCheck.code }, { status: 409 });
   }
 
   const endsAtIso = new Date(startMs + service.duration_minutes * 60_000).toISOString();
@@ -189,6 +263,16 @@ export async function POST(
   });
   const { token, tokenHash } = generatePublicBookingToken();
 
+  // Deduplicating Contact upsert + auto-tagging (`Booking`, `Appointment`/`Meeting`, mode)
+  const contactSync = await syncBookingContact({
+    tenantId: tenant.id,
+    name: parsed.data.customerName,
+    phoneE164,
+    email: parsed.data.customerEmail,
+    bookingKind: (service as { booking_kind?: string }).booking_kind ?? 'appointment',
+    meetingType: (service as { meeting_type?: string }).meeting_type ?? 'in_person',
+  });
+
   const { data: booking, error } = await admin
     .from('bookings')
     .insert({
@@ -196,11 +280,14 @@ export async function POST(
       service_id: service.id,
       resource_id: parsed.data.resourceId ?? null,
       staff_id: parsed.data.staffId ?? null,
+      contact_id: contactSync.contactId ?? null,
       customer_name: parsed.data.customerName,
       customer_phone_e164: phoneE164,
+      customer_email: parsed.data.customerEmail,
+      notes: parsed.data.notes || null,
       starts_at: parsed.data.startsAtIso,
       ends_at: endsAtIso,
-      tenant_timezone: 'Asia/Kolkata',
+      tenant_timezone: tz,
       status: payableMinor > 0 ? 'hold' : 'confirmed',
       quantity: parsed.data.quantity,
       price_minor: payableMinor,
@@ -209,12 +296,15 @@ export async function POST(
       idempotency_key: parsed.data.idempotencyKey ?? `pub-${tenant.id}-${crypto.randomUUID()}`,
       public_token_hash: tokenHash,
     })
-    .select('id, status, starts_at, ends_at, price_minor, currency, hold_expires_at')
+    .select('id, status, starts_at, ends_at, price_minor, currency, hold_expires_at, customer_email')
     .single();
 
   if (error) {
     if (error.code === '23P01') {
-      return NextResponse.json({ error: 'That seat/time slot was just reserved. Please pick another slot.' }, { status: 409 });
+      const msg = error.message?.includes('staff')
+        ? 'That staff member was just reserved for this slot. Please pick another time or staff member.'
+        : 'That seat/time slot was just reserved. Please pick another slot.';
+      return NextResponse.json({ error: msg }, { status: 409 });
     }
     if (error.code === '23505') {
       return NextResponse.json({ error: 'Duplicate booking request.' }, { status: 409 });
@@ -227,18 +317,68 @@ export async function POST(
   const startsAtLabel = new Date(parsed.data.startsAtIso).toLocaleString('en-IN', {
     dateStyle: 'medium',
     timeStyle: 'short',
-    timeZone: 'Asia/Kolkata',
-  }) + ' IST';
+    timeZone: tz,
+  }) + ` (${tz})`;
+  const amountLabel = payableMinor === 0 ? 'Free' : `${booking.currency} ${(payableMinor / 100).toFixed(2)}`;
+  const bookingRef = booking.id.slice(0, 8).toUpperCase();
+  const bookingKind = (service as { booking_kind?: string }).booking_kind ?? 'appointment';
+  const meetingType = (service as { meeting_type?: string }).meeting_type ?? 'in_person';
+
+  // Auto-send Email + WhatsApp confirmation AND sync Google Calendar when confirmed
+  const [notifResult, calResult] = await Promise.all([
+    sendBookingNotifications({
+      tenantId: tenant.id,
+      bookingId: booking.id,
+      businessName: tenant.name,
+      event: booking.status === 'confirmed' ? 'confirmed' : 'created',
+      bookingRef,
+      bookingKind,
+      meetingType,
+      serviceName: service.name,
+      customerName: parsed.data.customerName,
+      customerPhoneE164: phoneE164,
+      customerEmail: parsed.data.customerEmail,
+      startsAtIso: booking.starts_at,
+      endsAtIso: booking.ends_at,
+      timeZone: tz,
+      resourceName,
+      staffName,
+      status: booking.status,
+      amountLabel,
+      customNote: bookingConfig.confirmationMessage,
+    }),
+    booking.status === 'confirmed'
+      ? syncBookingToGoogleCalendar({
+          tenantId: tenant.id,
+          bookingId: booking.id,
+          action: 'upsert',
+          summary: `${service.name} — ${parsed.data.customerName}`,
+          description: `Ref: ${bookingRef}\nType: ${bookingKind}\nPhone: ${phoneE164}\nEmail: ${parsed.data.customerEmail}\n${resourceName ? `Resource: ${resourceName}\n` : ''}${staffName ? `Staff: ${staffName}` : ''}`,
+          startsAtIso: booking.starts_at,
+          endsAtIso: booking.ends_at,
+          timeZone: tz,
+          attendeeEmail: parsed.data.customerEmail,
+          attendeeName: parsed.data.customerName,
+        })
+      : Promise.resolve({ status: 'not_connected' as const }),
+  ]);
+
   const confirmMsg = buildBookingConfirmationMessage({
     businessName: tenant.name,
-    bookingRef: booking.id.slice(0, 8).toUpperCase(),
+    bookingRef,
     customerName: parsed.data.customerName,
     serviceName: service.name,
-    bookingKind: (service as { booking_kind?: string }).booking_kind ?? 'appointment',
+    bookingKind,
     startsAtLabel,
     status: booking.status,
-    amountLabel: payableMinor === 0 ? 'Free' : `${booking.currency} ${(payableMinor / 100).toFixed(2)}`,
-    customNote: bookingConfig.confirmationMessage,
+    amountLabel,
+    customNote: [
+      resourceName ? `Seat/Room: ${resourceName}` : null,
+      staffName ? `Staff: ${staffName}` : null,
+      bookingConfig.confirmationMessage,
+    ]
+      .filter(Boolean)
+      .join('\n'),
   });
 
   return NextResponse.json(
@@ -247,11 +387,16 @@ export async function POST(
       data: {
         ...booking,
         service_name: service.name,
-        booking_kind: (service as { booking_kind?: string }).booking_kind ?? 'appointment',
-        meeting_type: (service as { meeting_type?: string }).meeting_type ?? 'in_person',
+        booking_kind: bookingKind,
+        meeting_type: meetingType,
+        resource_name: resourceName,
+        staff_name: staffName,
       },
       confirmationMessage: bookingConfig.confirmationMessage,
       whatsappShareUrl: buildWhatsAppShareUrl({ phone: waNum || null, message: confirmMsg }),
+      notifications: notifResult,
+      calendarSync: calResult,
+      contactSync: { synced: contactSync.synced, created: contactSync.created, tagsAssigned: contactSync.tagsAssigned },
       publicToken: token,
     },
     { status: 201 }

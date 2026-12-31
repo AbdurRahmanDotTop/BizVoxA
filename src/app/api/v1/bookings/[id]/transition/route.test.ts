@@ -14,6 +14,14 @@ vi.mock('@/lib/tenancy/context', () => ({
   })),
 }));
 
+vi.mock('@/lib/booking/google-calendar', () => ({
+  syncBookingToGoogleCalendar: vi.fn(async () => ({ status: 'not_connected' })),
+}));
+
+vi.mock('@/lib/booking/notifications', () => ({
+  sendBookingNotifications: vi.fn(async () => ({ email: 'dry_run', whatsapp: 'skipped_not_connected' })),
+}));
+
 vi.mock('@/lib/supabase/service', () => ({
   createServiceClient: vi.fn(() => ({
     from: (table: string) => {
@@ -23,7 +31,23 @@ vi.mock('@/lib/supabase/service', () => ({
             eq: () => ({
               eq: () => ({
                 maybeSingle: async () => ({
-                  data: { id: BOOKING_ID, tenant_id: TENANT_ID, status: currentStatus },
+                  data: {
+                    id: BOOKING_ID,
+                    tenant_id: TENANT_ID,
+                    service_id: '44444444-4444-4444-8444-444444444444',
+                    resource_id: null,
+                    staff_id: null,
+                    customer_name: 'Test Customer',
+                    customer_phone_e164: '+919876543210',
+                    customer_email: 'test@example.com',
+                    starts_at: '2027-01-10T10:00:00.000Z',
+                    ends_at: '2027-01-10T10:30:00.000Z',
+                    tenant_timezone: 'Asia/Kolkata',
+                    price_minor: 50000,
+                    currency: 'INR',
+                    status: currentStatus,
+                    external_calendar_event_id: null,
+                  },
                   error: null,
                 }),
               }),
@@ -39,6 +63,24 @@ vi.mock('@/lib/supabase/service', () => ({
                   }),
                 }),
               }),
+            }),
+          }),
+        };
+      }
+      if (table === 'booking_services') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({ data: { name: 'Consult', booking_kind: 'appointment', meeting_type: 'in_person' }, error: null }),
+            }),
+          }),
+        };
+      }
+      if (table === 'tenants') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({ data: { name: 'Test Clinic' }, error: null }),
             }),
           }),
         };
