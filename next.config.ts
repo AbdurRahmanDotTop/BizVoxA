@@ -64,16 +64,20 @@ const APP_LOCALE = ["en", "pt", "es", "ko"].includes(process.env.NEXT_PUBLIC_APP
   ? (process.env.NEXT_PUBLIC_APP_LOCALE as string)
   : "en";
 
+const isVinext = Boolean(
+  process.env.VINEXT_BUILD === "1" ||
+  process.env.npm_lifecycle_event?.includes("vinext")
+);
+
 const nextConfig: NextConfig = {
   turbopack: {
     resolveAlias: {
       "@app-messages": `./messages/${APP_LOCALE}.json`,
     },
   },
-  // Emit a self-contained server bundle (.next/standalone) so the
-  // Docker image can run without node_modules or the Next CLI.
-  // Harmless outside Docker: `next start` keeps working as before.
-  output: "standalone",
+  // Emit a self-contained server bundle (.next/standalone) for Docker/Node.
+  // Skip during `vinext` Cloudflare builds so finalize doesn't expect `dist/`.
+  ...(isVinext ? {} : { output: "standalone" }),
   experimental: {
     turbopackPluginRuntimeStrategy: "workerThreads",
     cpus: 4,
