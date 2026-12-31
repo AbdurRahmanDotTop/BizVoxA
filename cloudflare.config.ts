@@ -5,6 +5,7 @@ export default defineConfig({
     name: "bizvoxa",
     entrypoint: "vinext/server/fetch-handler",
     compatibilityDate: "2026-12-31",
+    domains: ["bizvoxa.top"],
     observability: {
       enabled: true,
       logs: {
@@ -28,7 +29,6 @@ export default defineConfig({
       NEXT_PUBLIC_SUPABASE_ANON_KEY: bindings.secret(),
       SUPABASE_SERVICE_ROLE_KEY: bindings.secret(),
       ENCRYPTION_KEY: bindings.secret(),
-      META_APP_SECRET: bindings.secret(),
     },
   }),
 });

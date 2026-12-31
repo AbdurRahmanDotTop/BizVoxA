@@ -51,17 +51,25 @@ All 14 smoke checks passed inside real `workerd` once required bindings (`bindin
    - `META_APP_SECRET`
    - *(Optional when enabling those modules: `BREVO_API_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `OAUTH_STATE_SECRET`, `AUTOMATION_CRON_SECRET`, `META_FLOWS_PRIVATE_KEY_PEM`.)*
 
-## 5. DNS & Domain Audit (`bizvoxa.top`)
+## 5. DNS & Domain Audit + Live Cutover (`bizvoxa.top`)
 
 - **Zone ID:** `95a9b43531ac530764779dfb64346e3d` (`status: active`, plan: `Free Website`)
 - **Nameservers:** `bruce.ns.cloudflare.com`, `lilith.ns.cloudflare.com`
 - **Edge SSL/TLS:** `ssl: full` (Universal SSL active for `*.bizvoxa.top`), `always_use_https: on`, `min_tls_version: 1.2`, `tls_1_3: on`, `http3: on`, `brotli: on`, `automatic_https_rewrites: on`
-- **Issues Found:**
-  1. Two proxied apex `A` records (`54.149.79.189` and `34.216.117.25`) point to an unreachable origin — `https://bizvoxa.top/` times out.
-  2. `www.bizvoxa.top` has **no DNS record** (`could not be resolved`).
-  3. Zero mail records (`MX`, `SPF`, `DMARC`, `DKIM`) exist — `Support@BizVoxa.Top` cannot receive or authenticate mail yet.
-- **Cutover Sequence (after `cf login`):**
-  1. Deploy `bizvoxa` Worker + secrets → verify `https://bizvoxa.bizvoxatop.workers.dev/api/health`.
-  2. Delete the 2 dead apex `A` records (with owner confirmation).
-  3. Attach Workers Custom Domain `bizvoxa.top` (and `www.bizvoxa.top` redirect/domain if desired).
-  4. Verify `https://bizvoxa.top`, SSL, HTTP→HTTPS 301, OWASP headers, and Supabase Auth Site URL / Redirect URL allowlist (`https://bizvoxa.top/auth/callback`).
+- **Previous Issues Found & Fixed:**
+  1. Two dead proxied apex `A` records (`54.149.79.189` id `b2551e9baee5c9fa0d09751c1fd6b574`, `34.216.117.25` id `88c71f10998566622360645af6f9d103`) timed out on HTTPS → **Deleted** (saved here for rollback).
+  2. Apex `bizvoxa.top` → **Attached as Workers Custom Domain** to `bizvoxa` (domain id `bc81c103c671582b860aefee066ab4942a16b9d1`, cert id `085aff1f-df20-4ef8-8dad-5890d61cc0b7`, auto-managed `AAAA 100::` proxied).
+  3. Missing `www.bizvoxa.top` → **Added** `AAAA 100::` (proxied, id `729a543de1f701d079aedee8142e01cb`) + Single Redirect ruleset (`d1b55c0d76174ea6924ba7a2cbce28ad`) issuing `301` to `https://bizvoxa.top` preserving path & query string.
+- **Remaining Manual DNS / External Setup:**
+  - Zero mail records (`MX`, `SPF`, `DMARC`, `DKIM`) exist — add mail DNS from Cloudflare Email Routing / Brevo / Google Workspace before expecting mail on `Support@BizVoxa.Top`.
+  - Add `https://bizvoxa.top` as Site URL and `https://bizvoxa.top/auth/callback` to Supabase Auth **Redirect URLs**.
+  - Add optional `META_APP_SECRET` (plus `BREVO_API_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `OAUTH_STATE_SECRET`, `AUTOMATION_CRON_SECRET`, `META_FLOWS_PRIVATE_KEY_PEM`) via `cf workers secrets update <KEY>` when activating those modules.
+
+## 6. Live Production Verification (2026-12-31)
+
+- **Worker Version ID:** `2516ab79-dad6-44a0-bbcc-67b38813d946` (`9,775.05 KiB` raw / `2,959.08 KiB` gzip, `66 ms` startup, `239/239` assets)
+- **`workers.dev` URL:** `https://bizvoxa.bizvoxatop.workers.dev` (`14/14` live HTTP/API checks PASS)
+- **Production Domain:** `https://bizvoxa.top` (`14/14` live HTTP/API checks PASS; HTTP→HTTPS `301`; `www.bizvoxa.top`→apex `301` via `1.1.1.1`)
+- **OWASP Headers:** `HSTS`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy`, `Cache-Control: no-store`, `CSP-Report-Only` all verified on `https://bizvoxa.top/api/health`.
+- **Headless Playwright (`1440×900`):** `/`, `/pricing`, `/login`, `/book/yisalaj860-co-8dd9` all `200`, `3` CSS sheets, `hasHOverflow: false`, `brokenImgs: []`, `gtmPresent: true`, `consoleErrors: []`, `pageErrors: []`, `failedRequests: []`.
+- **Static Assets:** `/brand/bizvoxa-icon.svg`, `/brand/bizvoxa-logo.svg`, `/robots.txt` → all `200`.
