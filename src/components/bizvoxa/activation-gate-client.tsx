@@ -576,9 +576,14 @@ export function ActivationGateClient() {
                           </a>
                         )}
                         {['paid', 'offline_verified'].includes(h.status) && (
-                          <a href={`/api/payments/receipt/${h.id}`} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-semibold text-[#006B5C] hover:underline">
-                            Receipt <FileDown className="h-3 w-3" aria-hidden="true" />
-                          </a>
+                          <>
+                            <a href={`/api/payments/receipt/${h.id}?format=pdf`} className="inline-flex items-center gap-1 font-semibold text-[#006B5C] hover:underline">
+                              Download PDF <FileDown className="h-3 w-3" aria-hidden="true" />
+                            </a>
+                            <a href={`/api/payments/receipt/${h.id}?format=html`} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-medium text-muted-foreground hover:text-foreground hover:underline">
+                              View <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                            </a>
+                          </>
                         )}
                         {h.proofSignedUrl && (
                           <a href={h.proofSignedUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-semibold text-[#006B5C] hover:underline">

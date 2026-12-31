@@ -2032,7 +2032,8 @@
       "deals": "Deals & currency",
       "inbox": "Inbox",
       "members": "Team members",
-      "api": "API keys"
+      "api": "API keys",
+      "backup": "Backup & export"
     },
     "groups": {
       "account": "Account",

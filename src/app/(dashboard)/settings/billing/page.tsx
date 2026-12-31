@@ -1,10 +1,12 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
 import {
   ArrowUpRight,
   Check,
   CreditCard,
+  DatabaseBackup,
   ExternalLink,
   FileDown,
   Lock,
@@ -273,6 +275,13 @@ export default function BillingSettingsPage() {
         <div className="flex flex-wrap items-center gap-2">
           {lastCheckedAt && <span className="text-[11px] text-muted-foreground">Last checked: {lastCheckedAt}</span>}
           <CurrencySelector compact ariaLabel="Billing currency" />
+          <Link
+            href="/settings?tab=backup"
+            className="inline-flex items-center gap-1 rounded-lg border border-border px-3 py-1.5 text-xs font-semibold text-foreground hover:bg-muted"
+          >
+            <DatabaseBackup className="h-3.5 w-3.5 text-[#006B5C]" aria-hidden="true" />
+            Backup &amp; Export
+          </Link>
           <button
             type="button"
             disabled={refreshing}
@@ -486,9 +495,14 @@ export default function BillingSettingsPage() {
                           </a>
                         )}
                         {['paid', 'offline_verified'].includes(i.status) && (
-                          <a href={`/api/payments/receipt/${i.id}`} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-semibold text-[#006B5C] hover:underline">
-                            Receipt <FileDown className="h-3 w-3" aria-hidden="true" />
-                          </a>
+                          <>
+                            <a href={`/api/payments/receipt/${i.id}?format=pdf`} className="inline-flex items-center gap-1 font-semibold text-[#006B5C] hover:underline">
+                              Download PDF <FileDown className="h-3 w-3" aria-hidden="true" />
+                            </a>
+                            <a href={`/api/payments/receipt/${i.id}?format=html`} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-medium text-muted-foreground hover:text-foreground hover:underline">
+                              View <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                            </a>
+                          </>
                         )}
                         {i.proofSignedUrl && (
                           <a href={i.proofSignedUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-semibold text-[#006B5C] hover:underline">

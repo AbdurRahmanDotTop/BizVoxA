@@ -39,6 +39,9 @@ import {
   Search,
   Plus,
   Upload,
+  Download,
+  FileSpreadsheet,
+  FileText,
   MoreHorizontal,
   Pencil,
   Trash2,
@@ -99,6 +102,7 @@ export default function ContactsPage() {
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Contact | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [exportingFormat, setExportingFormat] = useState<'csv' | 'xlsx' | 'pdf' | null>(null);
 
   // Bulk selection (page-scoped — only the loaded rows are selectable)
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -366,6 +370,41 @@ export default function ContactsPage() {
     setPage(0);
   }
 
+  async function handleExportContacts(format: 'csv' | 'xlsx' | 'pdf') {
+    if (exportingFormat) return;
+    setExportingFormat(format);
+    const toastId = toast.loading(`Preparing ${format.toUpperCase()} contacts export...`);
+    try {
+      const qs = new URLSearchParams({ format });
+      if (search.trim()) qs.set('search', search.trim());
+      if (countryCode) qs.set('country', countryCode);
+      if (selectedTagIds.length > 0) qs.set('tags', selectedTagIds.join(','));
+      const res = await fetch(`/api/contacts/export?${qs.toString()}`, { cache: 'no-store' });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        toast.error(body.error ?? `Export failed (HTTP ${res.status}).`, { id: toastId });
+        return;
+      }
+      const blob = await res.blob();
+      const cd = res.headers.get('content-disposition') ?? '';
+      const match = cd.match(/filename="([^"]+)"/);
+      const filename = match?.[1] ?? `BizVoxa-Contacts.${format}`;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast.success(`Downloaded ${filename}`, { id: toastId });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Network error exporting contacts.', { id: toastId });
+    } finally {
+      setExportingFormat(null);
+    }
+  }
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -376,7 +415,7 @@ export default function ContactsPage() {
             {totalCount > 0 ? t('subtitle', { count: totalCount }) : t('subtitleZero')}
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {canEditSettings && (
             <Button
               variant="outline"
@@ -387,6 +426,48 @@ export default function ContactsPage() {
               {t('customFieldsBtn')}
             </Button>
           )}
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <Button
+                  variant="outline"
+                  disabled={exportingFormat !== null}
+                  aria-busy={exportingFormat !== null}
+                  className="border-border text-muted-foreground hover:bg-muted"
+                />
+              }
+            >
+              {exportingFormat ? (
+                <Loader2 className="size-4 animate-spin" />
+              ) : (
+                <Download className="size-4" />
+              )}
+              {exportingFormat ? `Exporting ${exportingFormat.toUpperCase()}...` : 'Export'}
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-48 bg-popover border-border">
+              <DropdownMenuItem
+                onClick={() => void handleExportContacts('xlsx')}
+                className="text-popover-foreground focus:bg-muted focus:text-foreground"
+              >
+                <FileSpreadsheet className="size-4 text-[#006B5C]" />
+                Excel (.xlsx)
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                onClick={() => void handleExportContacts('csv')}
+                className="text-popover-foreground focus:bg-muted focus:text-foreground"
+              >
+                <FileText className="size-4 text-[#006B5C]" />
+                CSV (.csv)
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                onClick={() => void handleExportContacts('pdf')}
+                className="text-popover-foreground focus:bg-muted focus:text-foreground"
+              >
+                <FileText className="size-4 text-[#006B5C]" />
+                PDF Report (.pdf)
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
           <GatedButton
             variant="outline"
             canAct={canEdit}
@@ -687,12 +768,13 @@ export default function ContactsPage() {
                           <Button
                             variant="ghost"
                             size="icon-sm"
+                            aria-label={`Actions for ${contact.name || contact.phone}`}
                             className="text-muted-foreground hover:text-foreground"
                             onClick={(e) => e.stopPropagation()}
                           />
                         }
                       >
-                        <MoreHorizontal className="size-4" />
+                        <MoreHorizontal className="size-4" aria-hidden="true" />
                       </DropdownMenuTrigger>
                       <DropdownMenuContent
                         align="end"

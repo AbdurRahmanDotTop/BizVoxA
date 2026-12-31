@@ -216,6 +216,11 @@ export function SettingsOverview({
       loading: false,
       subtitle: t('appearance', { mode: tAppearance(`modes.${mode}`), theme: themeName }),
     },
+    {
+      section: 'backup',
+      loading: false,
+      subtitle: 'Export, full & section backups',
+    },
   ];
 
   return (
