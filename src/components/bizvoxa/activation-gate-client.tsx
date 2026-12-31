@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Clock,
   ExternalLink,
+  FileDown,
   RefreshCw,
   ShieldCheck,
   Upload,
@@ -15,6 +16,7 @@ import { BizVoxaLogo } from '@/components/bizvoxa/bizvoxa-logo';
 import { CurrencySelector } from '@/components/bizvoxa/currency-selector';
 import { useGlobalConfig } from '@/components/bizvoxa/global-config-provider';
 import { PaymentMethodDetails } from '@/components/bizvoxa/payment-method-details';
+import { launchGatewayCheckout } from '@/components/bizvoxa/gateway-checkout-launcher';
 import { createClient } from '@/lib/supabase/client';
 import { GATEWAY_REGISTRY } from '@/lib/payments/registry';
 import {
@@ -29,6 +31,12 @@ interface HistoryItem {
   planName: string;
   billing_interval: string | null;
   provider: string;
+  provider_reference_id?: string | null;
+  checkout_url?: string | null;
+  checkout_mode?: string | null;
+  gateway_payload_meta?: Record<string, unknown> | null;
+  last_error_code?: string | null;
+  last_error_message?: string | null;
   amount_minor: number;
   currency: string;
   status: string;
@@ -89,6 +97,7 @@ export function ActivationGateClient() {
   const [checkingStatus, setCheckingStatus] = useState(false);
   const [lastCheckedAt, setLastCheckedAt] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<FeedbackState>(null);
+  const [pendingCheckoutUrl, setPendingCheckoutUrl] = useState<string | null>(null);
   const inFlightCheckRef = useRef(false);
 
   const checkStatus = useCallback(
@@ -236,11 +245,54 @@ export function ActivationGateClient() {
           proofStoragePath: proofPath || undefined,
         }),
       });
-      const body = (await res.json().catch(() => ({}))) as { error?: string; message?: string };
+      const body = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        message?: string;
+        mode?: string;
+        checkoutMode?: 'redirect' | 'razorpay_modal' | 'payu_form';
+        checkoutUrl?: string | null;
+        gatewayPayloadMeta?: Record<string, unknown> | null;
+        intent?: { id?: string };
+      };
       if (!res.ok) {
-        setFeedback({ tone: 'err', text: body.error ?? 'Submission failed.' });
+        setFeedback({ tone: 'err', text: body.error ?? 'Could not initiate payment. Please check details or choose another method.' });
         return;
       }
+
+      if (body.mode === 'gateway_checkout' && body.checkoutMode) {
+        setFeedback({ tone: 'pending', text: body.message ?? 'Launching secure payment checkout...' });
+        setPendingCheckoutUrl(body.checkoutUrl ?? null);
+        await launchGatewayCheckout({
+          checkoutMode: body.checkoutMode,
+          checkoutUrl: body.checkoutUrl ?? null,
+          gatewayPayloadMeta: body.gatewayPayloadMeta ?? null,
+          onRazorpaySuccess: async (rzpPayload) => {
+            setFeedback({ tone: 'pending', text: 'Payment completed in modal — verifying signature & status server-side...' });
+            const vRes = await fetch('/api/onboarding/activation/verify', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ intentId: body.intent?.id, ...rzpPayload }),
+            });
+            const vBody = (await vRes.json().catch(() => ({}))) as { error?: string; message?: string; status?: string };
+            setFeedback(
+              vRes.ok && vBody.status === 'paid'
+                ? { tone: 'ok', text: vBody.message ?? 'Payment verified!' }
+                : { tone: vRes.ok ? 'pending' : 'err', text: vBody.message ?? vBody.error ?? 'Verification pending.' }
+            );
+            await checkStatus(false);
+          },
+          onCancelled: (msg) => {
+            setFeedback({ tone: 'pending', text: msg });
+            void checkStatus(false);
+          },
+          onError: (msg) => {
+            setFeedback({ tone: 'err', text: msg });
+            void checkStatus(false);
+          },
+        });
+        return;
+      }
+
       setFeedback({ tone: 'ok', text: body.message ?? 'Payment submitted successfully for verification.' });
       setUtr('');
       setProofPath('');
@@ -349,7 +401,19 @@ export function ActivationGateClient() {
           {feedback.tone === 'ok' && <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#006B5C]" aria-hidden="true" />}
           {feedback.tone === 'pending' && <Clock className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />}
           {feedback.tone === 'err' && <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#BA1A1A]" aria-hidden="true" />}
-          <span>{feedback.text}</span>
+          <div className="space-y-2">
+            <span>{feedback.text}</span>
+            {pendingCheckoutUrl && (
+              <div>
+                <a
+                  href={pendingCheckoutUrl}
+                  className="inline-flex items-center gap-1 rounded-md bg-[#006B5C] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#00584B]"
+                >
+                  Open Checkout Page <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                </a>
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -505,15 +569,27 @@ export function ActivationGateClient() {
                       <span className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${badge.cls}`}>{badge.label}</span>
                     </td>
                     <td className="px-4 py-2.5">
-                      {h.proofSignedUrl && (
-                        <a href={h.proofSignedUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-semibold text-[#006B5C] hover:underline">
-                          View Proof <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                        </a>
-                      )}
+                      <div className="flex flex-wrap items-center gap-2">
+                        {h.checkout_url && h.status === 'created' && (
+                          <a href={h.checkout_url} className="inline-flex items-center gap-1 font-semibold text-[#006B5C] hover:underline">
+                            Continue Checkout <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                          </a>
+                        )}
+                        {['paid', 'offline_verified'].includes(h.status) && (
+                          <a href={`/api/payments/receipt/${h.id}`} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-semibold text-[#006B5C] hover:underline">
+                            Receipt <FileDown className="h-3 w-3" aria-hidden="true" />
+                          </a>
+                        )}
+                        {h.proofSignedUrl && (
+                          <a href={h.proofSignedUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-semibold text-[#006B5C] hover:underline">
+                            View Proof <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                          </a>
+                        )}
+                      </div>
                       {h.rejection_reason && (
                         <p className="mt-0.5 text-[11px] font-medium text-[#BA1A1A]">Reason: {h.rejection_reason}</p>
                       )}
-                      {!h.proofSignedUrl && !h.rejection_reason && <span className="text-muted-foreground">—</span>}
+                      {!h.checkout_url && !h.proofSignedUrl && !h.rejection_reason && !['paid', 'offline_verified'].includes(h.status) && <span className="text-muted-foreground">—</span>}
                     </td>
                   </tr>
                 );

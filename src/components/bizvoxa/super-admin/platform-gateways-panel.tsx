@@ -6,6 +6,7 @@ import {
   Copy,
   ExternalLink,
   Eye,
+  FileDown,
   Landmark,
   Loader2,
   Pencil,
@@ -13,6 +14,7 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
+  Stethoscope,
   Trash2,
   Undo2,
   X,
@@ -35,7 +37,37 @@ interface PlatformGatewayRow {
   webhook_url_hint: string | null;
   is_active: boolean;
   is_default: boolean;
+  health_status?: string;
+  last_tested_at?: string | null;
+  last_error?: string | null;
+  diagnostics_json?: {
+    code?: string;
+    summary?: string;
+    details?: string[];
+    issues?: string[];
+    warnings?: string[];
+    webhookConfigured?: boolean;
+    latencyMs?: number;
+  };
   created_at: string;
+}
+
+function HealthBadge({ status }: { status?: string }) {
+  const s = status ?? 'configured';
+  const map: Record<string, { label: string; cls: string }> = {
+    operational: { label: 'Operational', cls: 'bg-[#E6F4EE] text-[#00473D]' },
+    connected: { label: 'Connected', cls: 'bg-[#EEF3FF] text-[#1D4ED8]' },
+    configured: { label: 'Configured (untested)', cls: 'bg-muted text-foreground' },
+    configuration_invalid: { label: 'Configuration Invalid', cls: 'bg-[#FFEDE9] text-[#5D1807]' },
+    disconnected: { label: 'Disconnected', cls: 'bg-amber-500/15 text-amber-900 dark:text-amber-300' },
+    error: { label: 'Payment Processing Error', cls: 'bg-[#FFEDE9] text-[#5D1807]' },
+  };
+  const info = map[s] ?? { label: s, cls: 'bg-muted text-muted-foreground' };
+  return (
+    <span className={`inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold whitespace-nowrap ${info.cls}`}>
+      {info.label}
+    </span>
+  );
 }
 
 interface PlatformIntentRow {
@@ -144,6 +176,7 @@ export function PlatformGatewaysPanel() {
   const [env, setEnv] = useState<'sandbox' | 'live'>('sandbox');
   const [label, setLabel] = useState('');
   const [keyId, setKeyId] = useState('');
+  const [pgKid, setPgKid] = useState('');
   const [keySecret, setKeySecret] = useState('');
   const [webhookSecret, setWebhookSecret] = useState('');
   const [bankHolder, setBankHolder] = useState('');
@@ -268,7 +301,7 @@ export function PlatformGatewaysPanel() {
 
   function resetGatewayForm() {
     setEditingGatewayId(null);
-    setLabel(''); setKeyId(''); setKeySecret(''); setWebhookSecret('');
+    setLabel(''); setKeyId(''); setPgKid(''); setKeySecret(''); setWebhookSecret('');
     setBankHolder(''); setBankName(''); setBankAccountNumber(''); setBankIfsc(''); setBankBranch(''); setBankUpiId('');
     setUpiVpa(''); setUpiPayee('BizVoxa'); setBankInstructions(''); setQrStoragePath(''); setIsDefault(false);
   }
@@ -280,7 +313,9 @@ export function PlatformGatewaysPanel() {
     setEnv(g.environment);
     setLabel(g.display_label);
     setIsDefault(g.is_default);
-    setKeyId(''); setKeySecret(''); setWebhookSecret('');
+    setKeyId(typeof cfg.merchantId === 'string' ? cfg.merchantId : '');
+    setPgKid(typeof cfg.keyId === 'string' ? cfg.keyId : '');
+    setKeySecret(''); setWebhookSecret('');
     setBankHolder(typeof cfg.accountHolder === 'string' ? cfg.accountHolder : '');
     setBankName(typeof cfg.bankName === 'string' ? cfg.bankName : '');
     setBankAccountNumber(typeof cfg.accountNumber === 'string' ? cfg.accountNumber : '');
@@ -331,11 +366,14 @@ export function PlatformGatewaysPanel() {
       publicConfig.branchName = bankBranch.trim();
       if (bankUpiId.trim()) publicConfig.upiId = bankUpiId.trim();
       if (bankInstructions.trim()) publicConfig.instructions = bankInstructions.trim();
+    } else if (provider === 'payglocal') {
+      if (keyId.trim()) publicConfig.merchantId = keyId.trim();
+      if (pgKid.trim()) publicConfig.keyId = pgKid.trim();
     } else if (spec.isOffline && bankInstructions.trim()) {
       publicConfig.instructions = bankInstructions.trim();
     }
 
-    const ok = await runAction(
+    const resData = await runAction(
       'gw:save',
       editingGatewayId ? `Updating platform gateway "${spec.name}"...` : `Saving platform gateway "${spec.name}"...`,
       async () => {
@@ -350,7 +388,7 @@ export function PlatformGatewaysPanel() {
                   environment: spec.supportsSandbox ? env : 'live',
                   publicConfig,
                   isDefault,
-                  ...(keyId ? { keyId } : {}),
+                  ...(keyId ? { keyId: provider === 'payglocal' && pgKid.trim() ? `${keyId.trim()}::${pgKid.trim()}` : keyId.trim() } : {}),
                   ...(keySecret ? { keySecret } : {}),
                   ...(webhookSecret ? { webhookSecret } : {}),
                 }
@@ -358,7 +396,14 @@ export function PlatformGatewaysPanel() {
                   provider,
                   environment: spec.supportsSandbox ? env : 'live',
                   displayLabel: label,
-                  keyId: provider === 'bank_transfer' ? bankAccountNumber.trim() : provider === 'upi_qr' ? upiVpa.trim() : keyId,
+                  keyId:
+                    provider === 'bank_transfer'
+                      ? bankAccountNumber.trim()
+                      : provider === 'upi_qr'
+                        ? upiVpa.trim()
+                        : provider === 'payglocal' && pgKid.trim()
+                          ? `${keyId.trim()}::${pgKid.trim()}`
+                          : keyId.trim(),
                   keySecret: provider === 'bank_transfer' ? bankIfsc.trim() : provider === 'upi_qr' ? upiPayee.trim() : keySecret,
                   webhookSecret,
                   publicConfig,
@@ -366,13 +411,57 @@ export function PlatformGatewaysPanel() {
                 }
           ),
         });
-        await readApiJson(res, 'Could not save platform gateway');
+        const body = await readApiJson<{
+          error?: string;
+          data?: { health_status?: string; last_error?: string | null };
+          validation?: { valid: boolean; issues: string[]; warnings: string[] };
+        }>(res, 'Could not save platform gateway');
         await load();
-        return true;
-      },
-      `Platform gateway "${spec.name}" ${editingGatewayId ? 'updated' : 'saved'} cleanly.`
+        return body;
+      }
     );
-    if (ok) resetGatewayForm();
+    if (resData) {
+      resetGatewayForm();
+      const hs = resData.data?.health_status;
+      if (hs === 'configuration_invalid') {
+        setFeedback({
+          tone: 'warn',
+          text: `Gateway saved, but Configuration Invalid: ${resData.data?.last_error ?? resData.validation?.issues.join(' ') ?? 'Check credentials.'} Click "Test Gateway" after updating.`,
+        });
+      } else {
+        const warnText = resData.validation?.warnings?.length ? ` Note: ${resData.validation.warnings.join(' ')}` : '';
+        setFeedback({
+          tone: 'ok',
+          text: `Platform gateway "${spec.name}" saved.${hs === 'configured' ? ' Click "Test Gateway" to verify live API connectivity.' : ''}${warnText}`,
+        });
+      }
+    }
+  }
+
+  async function testGateway(g: PlatformGatewayRow) {
+    const out = await runAction(
+      `gw:test:${g.id}`,
+      `Testing live connectivity & credentials for ${g.display_label}...`,
+      async () => {
+        const res = await fetch('/api/admin/platform-gateways/test', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ id: g.id }),
+        });
+        const body = await readApiJson<{
+          error?: string;
+          result?: { ok: boolean; healthStatus: string; summary: string; details: string[]; latencyMs: number };
+        }>(res, 'Gateway health check failed');
+        await load();
+        return body.result;
+      }
+    );
+    if (out) {
+      setFeedback({
+        tone: out.ok ? 'ok' : 'err',
+        text: `[${out.healthStatus.toUpperCase()} · ${out.latencyMs}ms] ${out.summary}${out.details?.length ? ` — ${out.details.join(' ')}` : ''}`,
+      });
+    }
   }
 
   async function toggleGateway(g: PlatformGatewayRow, patch: { isActive?: boolean; isDefault?: boolean }) {
@@ -734,6 +823,34 @@ export function PlatformGatewaysPanel() {
               </div>
             </label>
           </>
+        ) : provider === 'payglocal' ? (
+          <>
+            <label className="text-xs font-medium">
+              Merchant ID (MID) *
+              <input value={keyId} onChange={(e) => setKeyId(e.target.value)} autoComplete="off" placeholder="e.g. bizvoxa_live" className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-xs" />
+            </label>
+            <label className="text-xs font-medium">
+              Key ID (KID) *
+              <input value={pgKid} onChange={(e) => setPgKid(e.target.value)} autoComplete="off" placeholder="e.g. 92a8e..." className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-xs" />
+            </label>
+            <label className="text-xs font-medium">
+              Webhook HMAC Secret (x-gl-digest)
+              <input type="password" value={webhookSecret} onChange={(e) => setWebhookSecret(e.target.value)} autoComplete="new-password" placeholder="From PayGlocal Dashboard" className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-xs" />
+            </label>
+            <label className="md:col-span-2 lg:col-span-3 text-xs font-medium">
+              Merchant RS256 Private Key (PEM — multi-line) *
+              <textarea
+                rows={4}
+                value={keySecret}
+                onChange={(e) => setKeySecret(e.target.value)}
+                placeholder={'-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----'}
+                className="mt-1 w-full rounded-md border border-border bg-background p-2.5 font-mono text-[11px]"
+              />
+              <span className="mt-1 block text-[11px] text-muted-foreground">
+                Paste the full RSA PEM private key from PayGlocal (NOT a short API secret). Stored AES-256-GCM encrypted at rest; leave blank when editing to keep the current key.
+              </span>
+            </label>
+          </>
         ) : (
           <>
             <label className="text-xs font-medium">
@@ -821,9 +938,32 @@ export function PlatformGatewaysPanel() {
                       <span className="text-muted-foreground">Manual verify</span>
                     )}
                   </td>
-                  <td className="px-4 py-2.5"><StatusPill status={g.is_active ? 'active' : 'disabled'} /></td>
+                  <td className="px-4 py-2.5 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1">
+                      <StatusPill status={g.is_active ? 'active' : 'disabled'} />
+                      <HealthBadge status={g.health_status} />
+                      <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] uppercase">{g.environment}</span>
+                    </div>
+                    {g.last_error && (
+                      <p className="max-w-[260px] text-[10px] leading-snug text-[#BA1A1A]" title={g.last_error}>
+                        {g.last_error}
+                      </p>
+                    )}
+                    {g.last_tested_at && (
+                      <p className="text-[10px] text-muted-foreground">Tested: {formatDateTime(g.last_tested_at)}</p>
+                    )}
+                  </td>
                   <td className="px-4 py-2.5">
                     <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void testGateway(g)}
+                        className="inline-flex items-center gap-1 rounded border border-[#006B5C]/40 bg-[#E6F4EE]/60 px-2 py-1 font-semibold text-[#00473D] hover:bg-[#D4EBE2] disabled:opacity-60"
+                      >
+                        {busyKey === `gw:test:${g.id}` ? <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" /> : <Stethoscope className="h-3 w-3" aria-hidden="true" />}
+                        {busyKey === `gw:test:${g.id}` ? 'Testing...' : 'Test'}
+                      </button>
                       <button type="button" onClick={() => startEditGateway(g)} className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 hover:bg-muted">
                         <Pencil className="h-3 w-3" aria-hidden="true" />Edit
                       </button>
@@ -957,9 +1097,14 @@ export function PlatformGatewaysPanel() {
                           </>
                         )}
                         {['paid', 'offline_verified'].includes(i.status) && (
-                          <button type="button" onClick={() => void handleIntentAction(i.id, 'refund')} className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-[11px] hover:bg-muted">
-                            <Undo2 className="h-3 w-3" aria-hidden="true" />Refund
-                          </button>
+                          <>
+                            <button type="button" onClick={() => void handleIntentAction(i.id, 'refund')} className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-[11px] hover:bg-muted">
+                              <Undo2 className="h-3 w-3" aria-hidden="true" />Refund
+                            </button>
+                            <a href={`/api/payments/receipt/${i.id}`} target="_blank" rel="noopener noreferrer" aria-label={`Receipt for ${i.submissionRef ?? i.id}`} className="rounded border border-border p-1 text-[#006B5C] hover:bg-muted">
+                              <FileDown className="h-3.5 w-3.5" aria-hidden="true" />
+                            </a>
+                          </>
                         )}
                         <button type="button" aria-label={`Inspect ${i.submissionRef ?? i.id}`} onClick={() => setViewIntent(i)} className="rounded border border-border p-1 hover:bg-muted">
                           <Eye className="h-3.5 w-3.5" aria-hidden="true" />

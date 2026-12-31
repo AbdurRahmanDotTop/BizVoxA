@@ -6,6 +6,11 @@ import { toErrorResponse } from '@/lib/auth/account';
 import { createServiceClient } from '@/lib/supabase/service';
 import { ALL_PAYMENT_PROVIDERS, GATEWAY_REGISTRY } from '@/lib/payments/registry';
 import { computePayableBreakdown } from '@/lib/payments/payable-summary';
+import {
+  GatewayDiagnosticError,
+  createRealCheckoutSession,
+  type DecryptedConnectionRow,
+} from '@/lib/payments/checkout-engine';
 import type { PaymentProvider } from '@/lib/payments/adapter';
 import { getSuperAdminEmails } from '@/lib/activation/gate';
 import { sendLifecycleEmail } from '@/lib/email/templates';
@@ -57,7 +62,7 @@ export async function GET() {
         .order('is_default', { ascending: false }),
       admin
         .from('platform_payment_intents')
-        .select('id, platform_invoice_id, provider, purpose, amount_minor, currency, status, offline_reference_note, payment_proof_path, rejection_reason, plan_id, billing_interval, is_activation_payment, verified_at, created_at, idempotency_key')
+        .select('id, platform_invoice_id, provider, provider_reference_id, purpose, amount_minor, currency, status, checkout_url, checkout_mode, gateway_payload_meta, last_error_code, last_error_message, offline_reference_note, payment_proof_path, rejection_reason, plan_id, billing_interval, is_activation_payment, verified_at, created_at, idempotency_key')
         .eq('tenant_id', ctx.tenantId)
         .order('created_at', { ascending: false })
         .limit(50),
@@ -183,6 +188,10 @@ export async function POST(request: NextRequest) {
       .single();
     if (invErr || !inv) return NextResponse.json({ error: 'Could not create upgrade invoice.' }, { status: 500 });
 
+    const publicToken = crypto.randomBytes(24).toString('base64url');
+    const publicTokenHash = crypto.createHash('sha256').update(publicToken).digest('hex');
+    const idempotencyKey = `upg-${ctx.tenantId}-${inv.id}`;
+
     const { data: intent, error: intErr } = await admin
       .from('platform_payment_intents')
       .insert({
@@ -194,7 +203,9 @@ export async function POST(request: NextRequest) {
         amount_minor: amountMinor,
         currency: parsed.data.currency,
         status: isManual ? 'offline_awaiting_verification' : 'created',
-        idempotency_key: `upg-${ctx.tenantId}-${inv.id}`,
+        checkout_mode: isManual ? 'manual' : null,
+        idempotency_key: idempotencyKey,
+        public_token_hash: publicTokenHash,
         offline_reference_note: parsed.data.utrReference ?? null,
         payment_proof_path: parsed.data.proofStoragePath ?? null,
         is_activation_payment: false,
@@ -213,6 +224,94 @@ export async function POST(request: NextRequest) {
       target_id: intent.id,
       metadata: { target_plan_id: plan.id, provider: providerKey, is_manual: isManual, amount_minor: amountMinor, currency: parsed.data.currency },
     });
+
+    if (!isManual) {
+      const supabase = await createClient();
+      const { data: { user } } = await supabase.auth.getUser();
+      let connQuery = admin
+        .from('platform_payment_provider_connections')
+        .select('id, provider, environment, display_label, key_id_enc, key_secret_enc, webhook_secret_enc, public_config, is_active')
+        .eq('provider', providerKey)
+        .eq('is_active', true);
+      if (parsed.data.connectionId) connQuery = connQuery.eq('id', parsed.data.connectionId);
+      const { data: conn } = await connQuery.order('is_default', { ascending: false }).limit(1).maybeSingle();
+
+      if (!conn) {
+        await admin
+          .from('platform_payment_intents')
+          .update({ status: 'failed', last_error_code: 'CONFIGURATION_INVALID', last_error_message: `No active ${GATEWAY_REGISTRY[providerKey].name} connection found.` })
+          .eq('id', intent.id);
+        return NextResponse.json(
+          { error: `${GATEWAY_REGISTRY[providerKey].name} is not active yet. Choose another payment method or contact Support@BizVoxa.Top.` },
+          { status: 422 }
+        );
+      }
+
+      try {
+        const origin = request.nextUrl.origin;
+        const session = await createRealCheckoutSession({
+          conn: conn as DecryptedConnectionRow,
+          referenceId: inv.invoice_number,
+          amountMinor,
+          currency: parsed.data.currency,
+          description: `BizVoxa ${plan.name} (${parsed.data.billingInterval}) Upgrade`,
+          customerName: typeof user?.user_metadata?.full_name === 'string' ? user.user_metadata.full_name : (tenant?.name ?? 'Workspace'),
+          customerEmail: user?.email,
+          callbackUrl: `${origin}/payments/result/${publicToken}`,
+          cancelUrl: `${origin}/settings/billing?cancelled=1&ref=${encodeURIComponent(inv.invoice_number)}`,
+          idempotencyKey,
+        });
+
+        await admin
+          .from('platform_payment_intents')
+          .update({
+            connection_id: conn.id,
+            provider_reference_id: session.providerReferenceId,
+            checkout_url: session.checkoutUrl,
+            checkout_mode: session.checkoutMode,
+            gateway_payload_meta: session.gatewayPayloadMeta,
+            expires_at: session.expiresAtIso,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', intent.id);
+
+        return NextResponse.json(
+          {
+            ok: true,
+            invoice: inv,
+            intent: { ...intent, provider_reference_id: session.providerReferenceId },
+            mode: 'gateway_checkout',
+            checkoutMode: session.checkoutMode,
+            checkoutUrl: session.checkoutUrl,
+            gatewayPayloadMeta: session.gatewayPayloadMeta,
+            resultPath: `/payments/result/${publicToken}`,
+            submissionRef: inv.invoice_number,
+            payable,
+            message: `Opening ${GATEWAY_REGISTRY[providerKey].name} checkout for ${plan.name} (Ref: ${inv.invoice_number})...`,
+          },
+          { status: 201 }
+        );
+      } catch (err) {
+        const diag =
+          err instanceof GatewayDiagnosticError
+            ? err
+            : new GatewayDiagnosticError('SESSION_FAILED', `Could not start ${GATEWAY_REGISTRY[providerKey].name} checkout.`, err instanceof Error ? err.message : 'Unknown error', 502, true);
+        await admin
+          .from('platform_payment_intents')
+          .update({
+            status: 'failed',
+            last_error_code: diag.code,
+            last_error_message: diag.adminDiagnostic.slice(0, 400),
+            rejection_reason: diag.userMessage.slice(0, 300),
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', intent.id);
+        return NextResponse.json(
+          { ok: false, error: diag.userMessage, errorCode: diag.code, retryable: diag.retryable, submissionRef: inv.invoice_number },
+          { status: diag.httpStatus }
+        );
+      }
+    }
 
     if (isManual) {
       const supabase = await createClient();

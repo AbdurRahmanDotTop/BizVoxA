@@ -12,6 +12,7 @@ import {
   Plus,
   RefreshCw,
   ShieldCheck,
+  Stethoscope,
   Trash2,
   Undo2,
   XCircle,
@@ -20,6 +21,7 @@ import { StatusBadge } from '@/components/bizvoxa/status-badge';
 import { useGlobalConfig } from '@/components/bizvoxa/global-config-provider';
 import { CurrencySelector } from '@/components/bizvoxa/currency-selector';
 import { PaymentMethodDetails } from '@/components/bizvoxa/payment-method-details';
+import { launchGatewayCheckout } from '@/components/bizvoxa/gateway-checkout-launcher';
 import { toMinorUnits } from '@/lib/currency/global';
 import { computePayableBreakdown, formatGatewayOptionLabel } from '@/lib/payments/payable-summary';
 import { ALL_PAYMENT_PROVIDERS, GATEWAY_REGISTRY } from '@/lib/payments/registry';
@@ -33,6 +35,9 @@ interface TenantGatewayRow {
   public_config: Record<string, unknown>;
   webhook_url_hint: string | null;
   is_active: boolean;
+  health_status?: string;
+  last_error?: string | null;
+  last_tested_at?: string | null;
   created_at: string;
 }
 
@@ -142,6 +147,7 @@ export function PaymentsConsole() {
   const [gwEnv, setGwEnv] = useState<'sandbox' | 'live'>('sandbox');
   const [gwLabel, setGwLabel] = useState('');
   const [gwKeyId, setGwKeyId] = useState('');
+  const [gwPgKid, setGwPgKid] = useState('');
   const [gwKeySecret, setGwKeySecret] = useState('');
   const [gwWebhookSecret, setGwWebhookSecret] = useState('');
   const [gwInstructions, setGwInstructions] = useState('');
@@ -248,11 +254,28 @@ export function PaymentsConsole() {
         idempotencyKey: `ui-pay-${crypto.randomUUID()}`,
       }),
     });
-    const body = (await res.json().catch(() => ({}))) as { error?: string; data?: { sandboxNote?: string } };
+    const body = (await res.json().catch(() => ({}))) as {
+      error?: string;
+      data?: {
+        sandboxNote?: string;
+        checkoutMode?: 'redirect' | 'razorpay_modal' | 'payu_form' | 'manual' | null;
+        checkoutUrl?: string | null;
+        gatewayPayloadMeta?: Record<string, unknown> | null;
+      };
+    };
     if (!res.ok) { setFeedback(body.error ?? 'Could not create payment intent.'); return; }
     setCustomerName(''); setOfflineRef('');
     setFeedback(body.data?.sandboxNote ?? 'Payment intent created.');
     await loadAll();
+    if (body.data?.checkoutMode && body.data.checkoutMode !== 'manual') {
+      await launchGatewayCheckout({
+        checkoutMode: body.data.checkoutMode,
+        checkoutUrl: body.data.checkoutUrl ?? null,
+        gatewayPayloadMeta: body.data.gatewayPayloadMeta ?? null,
+        onCancelled: (m) => setFeedback(m),
+        onError: (m) => setFeedback(m),
+      });
+    }
   }
 
   async function handleTenantQrUpload(e: React.ChangeEvent<HTMLInputElement>) {
@@ -288,6 +311,9 @@ export function PaymentsConsole() {
       publicConfig.branchName = gwBankBranch.trim();
       if (gwBankUpi.trim()) publicConfig.upiId = gwBankUpi.trim();
       if (gwInstructions) publicConfig.instructions = gwInstructions;
+    } else if (gwProvider === 'payglocal') {
+      if (gwKeyId.trim()) publicConfig.merchantId = gwKeyId.trim();
+      if (gwPgKid.trim()) publicConfig.keyId = gwPgKid.trim();
     } else if (gwSpec.isOffline && gwInstructions) {
       publicConfig.instructions = gwInstructions;
     }
@@ -298,17 +324,39 @@ export function PaymentsConsole() {
         provider: gwProvider,
         environment: gwSpec.supportsSandbox ? gwEnv : 'live',
         displayLabel: gwLabel,
-        keyId: gwProvider === 'bank_transfer' ? gwBankAccount.trim() : gwKeyId,
+        keyId:
+          gwProvider === 'bank_transfer'
+            ? gwBankAccount.trim()
+            : gwProvider === 'payglocal' && gwPgKid.trim()
+              ? `${gwKeyId.trim()}::${gwPgKid.trim()}`
+              : gwKeyId,
         keySecret: gwProvider === 'bank_transfer' ? gwBankIfsc.trim() : gwKeySecret,
         webhookSecret: gwWebhookSecret,
         publicConfig,
       }),
     });
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    const body = (await res.json().catch(() => ({}))) as { error?: string; data?: { health_status?: string; last_error?: string | null } };
     if (!res.ok) { setFeedback(body.error ?? 'Could not save gateway.'); return; }
-    setGwLabel(''); setGwKeyId(''); setGwKeySecret(''); setGwWebhookSecret(''); setGwInstructions(''); setGwQrPath('');
+    setGwLabel(''); setGwKeyId(''); setGwPgKid(''); setGwKeySecret(''); setGwWebhookSecret(''); setGwInstructions(''); setGwQrPath('');
     setGwBankHolder(''); setGwBankName(''); setGwBankAccount(''); setGwBankIfsc(''); setGwBankBranch(''); setGwBankUpi('');
-    setFeedback(`Workspace gateway "${gwSpec.name}" encrypted & saved (tenant-isolated).`);
+    setFeedback(
+      body.data?.health_status === 'configuration_invalid'
+        ? `Gateway saved, but Configuration Invalid: ${body.data.last_error ?? 'Check credentials.'}`
+        : `Workspace gateway "${gwSpec.name}" encrypted & saved. Click "Test" to verify live connectivity.`
+    );
+    await loadAll();
+  }
+
+  async function testTenantGateway(g: TenantGatewayRow) {
+    setFeedback(`Testing ${g.display_label}...`);
+    const res = await fetch('/api/v1/payments/connections/test', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: g.id }),
+    });
+    const body = (await res.json().catch(() => ({}))) as { error?: string; result?: { healthStatus: string; summary: string; latencyMs: number } };
+    if (!res.ok || !body.result) { setFeedback(body.error ?? 'Test failed.'); return; }
+    setFeedback(`[${body.result.healthStatus.toUpperCase()} · ${body.result.latencyMs}ms] ${body.result.summary}`);
     await loadAll();
   }
 
@@ -622,6 +670,21 @@ export function PaymentsConsole() {
                   <input value={gwBankUpi} onChange={(e) => setGwBankUpi(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-xs" />
                 </label>
               </>
+            ) : gwProvider === 'payglocal' ? (
+              <>
+                <label className="text-xs font-medium">Merchant ID (MID) *
+                  <input value={gwKeyId} onChange={(e) => setGwKeyId(e.target.value)} autoComplete="off" className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-xs" />
+                </label>
+                <label className="text-xs font-medium">Key ID (KID) *
+                  <input value={gwPgKid} onChange={(e) => setGwPgKid(e.target.value)} autoComplete="off" className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-xs" />
+                </label>
+                <label className="text-xs font-medium">Webhook HMAC Secret (x-gl-digest)
+                  <input type="password" value={gwWebhookSecret} onChange={(e) => setGwWebhookSecret(e.target.value)} autoComplete="new-password" className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-xs" />
+                </label>
+                <label className="md:col-span-2 lg:col-span-3 text-xs font-medium">Merchant RS256 Private Key (PEM — multi-line) *
+                  <textarea rows={4} value={gwKeySecret} onChange={(e) => setGwKeySecret(e.target.value)} placeholder={'-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----'} className="mt-1 w-full rounded-md border border-border bg-background p-2.5 font-mono text-[11px]" />
+                </label>
+              </>
             ) : (
               <>
                 <label className="text-xs font-medium">{gwSpec.credentialLabels.keyIdLabel}
@@ -678,8 +741,15 @@ export function PaymentsConsole() {
                         </button>
                       ) : <span className="text-muted-foreground">Manual verify</span>}
                     </td>
-                    <td className="px-4 py-2.5 font-mono">{g.is_active ? 'active' : 'disabled'}</td>
+                    <td className="px-4 py-2.5 font-mono">
+                      <span>{g.is_active ? 'active' : 'disabled'}</span>
+                      {g.health_status && <span className="ml-1 rounded bg-muted px-1.5 py-0.5 text-[10px]">{g.health_status}</span>}
+                      {g.last_error && <p className="mt-0.5 max-w-[200px] text-[10px] text-[#BA1A1A]">{g.last_error}</p>}
+                    </td>
                     <td className="px-4 py-2.5 flex items-center gap-1.5">
+                      <button type="button" onClick={() => void testTenantGateway(g)} className="inline-flex items-center gap-1 rounded border border-[#006B5C]/40 bg-[#E6F4EE]/60 px-2 py-1 text-[11px] font-semibold text-[#00473D]">
+                        <Stethoscope className="h-3 w-3" aria-hidden="true" />Test
+                      </button>
                       <button type="button" onClick={() => void toggleGateway(g)} className="rounded border border-border px-2 py-1 hover:bg-muted">{g.is_active ? 'Disable' : 'Enable'}</button>
                       {confirmDeleteGwId === g.id ? (
                         <>

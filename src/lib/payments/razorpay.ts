@@ -40,6 +40,65 @@ export class RazorpayAdapter implements PaymentProviderAdapter {
     return verifyHmacHexSignature(rawBody, signature, webhookSecret);
   }
 
+  /** Verifies Razorpay Checkout.js callback signature: HMAC-SHA256(orderId + '|' + paymentId, keySecret). */
+  verifyCheckoutSignature(orderId: string, paymentId: string, receivedSignature: string): boolean {
+    return verifyHmacHexSignature(`${orderId}|${paymentId}`, receivedSignature, this.creds.keySecret);
+  }
+
+  /** Creates an official Razorpay Order for Checkout.js modal integration. */
+  async createOrder(input: {
+    amountMinor: number;
+    currency: string;
+    receipt: string;
+    notes?: Record<string, string>;
+  }): Promise<{ orderId: string; amountMinor: number; currency: string; status: string }> {
+    const res = await this.fetchImpl(`${this.baseUrl}/orders`, {
+      method: 'POST',
+      headers: {
+        authorization: this.authHeader(),
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        amount: input.amountMinor,
+        currency: input.currency.toUpperCase(),
+        receipt: input.receipt.slice(0, 40),
+        ...(input.notes ? { notes: input.notes } : {}),
+      }),
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      let desc = '';
+      try {
+        const j = JSON.parse(errText) as { error?: { description?: string; code?: string } };
+        desc = j.error?.description ?? j.error?.code ?? '';
+      } catch { /* ignore */ }
+      throw new Error(`Razorpay createOrder failed with HTTP ${res.status}${desc ? `: ${desc}` : ''}`);
+    }
+    const data = (await res.json()) as { id: string; amount: number; currency: string; status: string };
+    return {
+      orderId: data.id,
+      amountMinor: data.amount,
+      currency: data.currency,
+      status: data.status,
+    };
+  }
+
+  async fetchOrderPayments(orderId: string): Promise<Array<{ id: string; status: string; amountMinor: number; currency: string }>> {
+    const res = await this.fetchImpl(`${this.baseUrl}/orders/${encodeURIComponent(orderId)}/payments`, {
+      headers: { authorization: this.authHeader() },
+    });
+    if (!res.ok) throw new Error(`Razorpay fetchOrderPayments failed with HTTP ${res.status}`);
+    const data = (await res.json()) as {
+      items?: Array<{ id: string; status: string; amount: number; currency: string }>;
+    };
+    return (data.items ?? []).map((i) => ({
+      id: i.id,
+      status: i.status,
+      amountMinor: i.amount,
+      currency: i.currency,
+    }));
+  }
+
   async createPaymentLink(input: {
     amountMinor: number;
     currency: string;
@@ -71,7 +130,15 @@ export class RazorpayAdapter implements PaymentProviderAdapter {
         ...(input.callbackUrl ? { callback_url: input.callbackUrl, callback_method: 'get' } : {}),
       }),
     });
-    if (!res.ok) throw new Error(`Razorpay createPaymentLink failed with HTTP ${res.status}`);
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      let desc = '';
+      try {
+        const j = JSON.parse(errText) as { error?: { description?: string } };
+        desc = j.error?.description ?? '';
+      } catch { /* ignore */ }
+      throw new Error(`Razorpay createPaymentLink failed with HTTP ${res.status}${desc ? `: ${desc}` : ''}`);
+    }
     const data = (await res.json()) as { id: string; short_url: string; status: string };
     return { providerLinkId: data.id, shortUrl: data.short_url, status: data.status };
   }

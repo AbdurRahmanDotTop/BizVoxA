@@ -29,6 +29,11 @@ function b64url(input: Buffer | string): string {
 }
 
 /** Builds a PayGlocal-compliant RS256 JWS token carrying SHA-256 request digest. */
+export function normalizePemKey(raw: string): string {
+  const cleaned = raw.replace(/\r\n/g, '\n').replace(/\\n/g, '\n').trim();
+  return cleaned;
+}
+
 export function buildPayGlocalJws(params: {
   merchantId: string;
   keyId: string;
@@ -37,6 +42,7 @@ export function buildPayGlocalJws(params: {
   iatMs?: number;
 }): string {
   const iat = params.iatMs ?? Date.now();
+  const normalizedPem = normalizePemKey(params.privateKeyPem);
   const digestBase64 = crypto.createHash('sha256').update(params.payloadJson, 'utf8').digest('base64');
   const header = {
     alg: 'RS256',
@@ -52,7 +58,7 @@ export function buildPayGlocalJws(params: {
     iat: String(iat),
   };
   const signingInput = `${b64url(JSON.stringify(header))}.${b64url(JSON.stringify(body))}`;
-  const sig = crypto.createSign('RSA-SHA256').update(signingInput, 'utf8').sign(params.privateKeyPem);
+  const sig = crypto.createSign('RSA-SHA256').update(signingInput, 'utf8').sign(normalizedPem);
   return `${signingInput}.${sig.toString('base64url')}`;
 }
 
@@ -155,17 +161,34 @@ export class PayGlocalAdapter implements PaymentProviderAdapter {
     });
 
     if (!res.ok) {
-      throw new Error(`PayGlocal initiatePayCollect failed with HTTP ${res.status}`);
+      const errText = await res.text().catch(() => '');
+      let providerMsg = '';
+      try {
+        const j = JSON.parse(errText) as { message?: string; detailedMessage?: string; status?: string };
+        providerMsg = j.detailedMessage || j.message || j.status || '';
+      } catch {
+        providerMsg = errText.slice(0, 180);
+      }
+      throw new Error(
+        `PayGlocal initiatePayCollect failed with HTTP ${res.status}${providerMsg ? `: ${providerMsg}` : ''}`
+      );
     }
     const body = (await res.json()) as {
       gid?: string;
       status?: string;
+      message?: string;
       data?: { redirectUrl?: string; statusUrl?: string };
     };
+    const redirectUrl = body.data?.redirectUrl ?? '';
+    if (!redirectUrl) {
+      throw new Error(
+        `PayGlocal did not return a hosted checkout redirectUrl${body.message ? `: ${body.message}` : ''}`
+      );
+    }
     return {
       gid: body.gid ?? '',
       status: mapPayGlocalStatus(body.status),
-      redirectUrl: body.data?.redirectUrl ?? '',
+      redirectUrl,
       statusUrl: body.data?.statusUrl ?? null,
     };
   }
