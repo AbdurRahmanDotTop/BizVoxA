@@ -83,9 +83,9 @@ export const GATEWAY_REGISTRY: Record<PaymentProvider, GatewaySpec> = {
     isOffline: false,
     supportsSandbox: true,
     requiresWebhook: true,
-    webhookScheme: 'RS256 JWS (x-gl-token-external) + Status API + x-gl-digest HMAC-SHA256 webhook',
+    webhookScheme: 'RS256 JWS (x-gl-webhook-token via WEBHOOK_RSA_JWS) or HMAC-SHA256 (x-gl-digest)',
     capabilities: { paymentLinks: true, dynamicQr: false, partialPayments: false, refunds: true, cancelLink: false },
-    eligibilityNote: 'India & cross-border PayCollect hosted checkout (api.uat.payglocal.in / api.payglocal.in). Requires Merchant ID, Key ID, RS256 Private Key & registered HTTPS webhook URL.',
+    eligibilityNote: 'India & cross-border PayCollect hosted checkout (gcc.uat.payglocal.in / gcc.prod.payglocal.in). Requires MID, RSA Private Key ID (KID), RS256 Private Key PEM, optional PayGlocal Certificate (for JWE), and Webhook JWS Public Key or HMAC Secret.',
     credentialLabels: { keyIdLabel: 'Merchant ID (MID)', keySecretLabel: 'Merchant RS256 Private Key (PEM)', webhookSecretLabel: 'Webhook HMAC Secret (x-gl-digest)' },
   },
   upi_qr: {

@@ -3,7 +3,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
 import { verifyCashfreeSignature, verifyHmacHexSignature } from '@/lib/payments/adapter';
 import { verifyStripeWebhookSignature } from '@/lib/payments/stripe';
-import { verifyPayGlocalDigest } from '@/lib/payments/payglocal';
+import { verifyPayGlocalWebhook, type PayGlocalWebhookMode } from '@/lib/payments/payglocal';
 import { emitLog } from '@/lib/observability/redact-logger';
 import { createServiceClient } from '@/lib/supabase/service';
 import { decrypt } from '@/lib/whatsapp/encryption';
@@ -34,6 +34,7 @@ export async function POST(
 
   let webhookSecret: string | undefined;
   let tenantId: string | null = null;
+  let tenantPublicConfig: Record<string, unknown> = {};
   const isUuid = z.string().uuid().safeParse(connectionId).success;
 
   if (isUuid && process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY) {
@@ -41,14 +42,17 @@ export async function POST(
       const admin = createServiceClient();
       const { data: conn } = await admin
         .from('payment_provider_connections')
-        .select('tenant_id, webhook_secret_enc, is_active')
+        .select('tenant_id, webhook_secret_enc, public_config, is_active')
         .eq('id', connectionId)
         .eq('provider', provider)
         .maybeSingle();
 
-      if (conn?.is_active && conn.webhook_secret_enc) {
+      if (conn?.is_active) {
         tenantId = conn.tenant_id;
-        webhookSecret = decrypt(conn.webhook_secret_enc);
+        tenantPublicConfig = (conn.public_config ?? {}) as Record<string, unknown>;
+        if (conn.webhook_secret_enc) {
+          webhookSecret = decrypt(conn.webhook_secret_enc);
+        }
       }
     } catch (err) {
       emitLog('warn', 'payment_webhook_connection_lookup_failed', {
@@ -63,7 +67,12 @@ export async function POST(
     webhookSecret = process.env[envKey];
   }
 
-  if (!webhookSecret) {
+  const pgPubPem =
+    provider === 'payglocal' && typeof tenantPublicConfig.webhookPublicKeyPem === 'string'
+      ? tenantPublicConfig.webhookPublicKeyPem
+      : '';
+
+  if (!webhookSecret && !pgPubPem) {
     emitLog('warn', 'payment_webhook_secret_missing', {
       meta: { provider, connectionId },
     });
@@ -73,20 +82,30 @@ export async function POST(
   let valid = false;
   if (provider === 'razorpay') {
     const sig = request.headers.get('x-razorpay-signature') ?? '';
-    valid = verifyHmacHexSignature(rawBody, sig, webhookSecret);
+    valid = verifyHmacHexSignature(rawBody, sig, webhookSecret ?? '');
   } else if (provider === 'cashfree') {
     const sig = request.headers.get('x-webhook-signature') ?? '';
     const ts = request.headers.get('x-webhook-timestamp') ?? '';
-    valid = verifyCashfreeSignature(rawBody, ts, sig, webhookSecret);
+    valid = verifyCashfreeSignature(rawBody, ts, sig, webhookSecret ?? '');
   } else if (provider === 'stripe') {
     const sig = request.headers.get('stripe-signature') ?? '';
-    valid = verifyStripeWebhookSignature(rawBody, sig, webhookSecret);
+    valid = verifyStripeWebhookSignature(rawBody, sig, webhookSecret ?? '');
   } else if (provider === 'payglocal') {
-    const sig = request.headers.get('x-gl-digest') ?? '';
-    valid = verifyPayGlocalDigest(rawBody, sig, webhookSecret);
+    const pgMode: PayGlocalWebhookMode =
+      tenantPublicConfig.webhookMode === 'jws' || tenantPublicConfig.webhookMode === 'hmac'
+        ? tenantPublicConfig.webhookMode
+        : 'auto';
+    valid = verifyPayGlocalWebhook({
+      rawBody,
+      jwsToken: request.headers.get('x-gl-webhook-token') ?? request.headers.get('x-gl-token'),
+      hmacDigest: request.headers.get('x-gl-digest'),
+      webhookMode: pgMode,
+      webhookPublicKeyPem: pgPubPem,
+      webhookSecret,
+    }).valid;
   } else {
     const sig = request.headers.get(`x-${provider}-signature`) ?? '';
-    valid = verifyHmacHexSignature(rawBody, sig, webhookSecret);
+    valid = verifyHmacHexSignature(rawBody, sig, webhookSecret ?? '');
   }
 
   if (!valid) {

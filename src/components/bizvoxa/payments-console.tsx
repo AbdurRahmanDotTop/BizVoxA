@@ -22,6 +22,13 @@ import { useGlobalConfig } from '@/components/bizvoxa/global-config-provider';
 import { CurrencySelector } from '@/components/bizvoxa/currency-selector';
 import { PaymentMethodDetails } from '@/components/bizvoxa/payment-method-details';
 import { launchGatewayCheckout } from '@/components/bizvoxa/gateway-checkout-launcher';
+import {
+  EMPTY_PAYGLOCAL_FORM,
+  PayGlocalConfigFields,
+  PayGlocalSetupGuide,
+  buildPayGlocalPublicConfig,
+  type PayGlocalFormState,
+} from '@/components/bizvoxa/payglocal-config-section';
 import { toMinorUnits } from '@/lib/currency/global';
 import { computePayableBreakdown, formatGatewayOptionLabel } from '@/lib/payments/payable-summary';
 import { ALL_PAYMENT_PROVIDERS, GATEWAY_REGISTRY } from '@/lib/payments/registry';
@@ -147,7 +154,7 @@ export function PaymentsConsole() {
   const [gwEnv, setGwEnv] = useState<'sandbox' | 'live'>('sandbox');
   const [gwLabel, setGwLabel] = useState('');
   const [gwKeyId, setGwKeyId] = useState('');
-  const [gwPgKid, setGwPgKid] = useState('');
+  const [gwPgForm, setGwPgForm] = useState<PayGlocalFormState>(EMPTY_PAYGLOCAL_FORM);
   const [gwKeySecret, setGwKeySecret] = useState('');
   const [gwWebhookSecret, setGwWebhookSecret] = useState('');
   const [gwInstructions, setGwInstructions] = useState('');
@@ -297,7 +304,7 @@ export function PaymentsConsole() {
   async function handleSaveGateway(e: React.FormEvent) {
     e.preventDefault();
     setFeedback(null);
-    const publicConfig: Record<string, unknown> = {};
+    let publicConfig: Record<string, unknown> = {};
     if (gwProvider === 'upi_qr') {
       publicConfig.vpa = gwKeyId.trim();
       publicConfig.payeeName = gwKeySecret.trim();
@@ -312,8 +319,7 @@ export function PaymentsConsole() {
       if (gwBankUpi.trim()) publicConfig.upiId = gwBankUpi.trim();
       if (gwInstructions) publicConfig.instructions = gwInstructions;
     } else if (gwProvider === 'payglocal') {
-      if (gwKeyId.trim()) publicConfig.merchantId = gwKeyId.trim();
-      if (gwPgKid.trim()) publicConfig.keyId = gwPgKid.trim();
+      publicConfig = buildPayGlocalPublicConfig(gwPgForm);
     } else if (gwSpec.isOffline && gwInstructions) {
       publicConfig.instructions = gwInstructions;
     }
@@ -327,17 +333,22 @@ export function PaymentsConsole() {
         keyId:
           gwProvider === 'bank_transfer'
             ? gwBankAccount.trim()
-            : gwProvider === 'payglocal' && gwPgKid.trim()
-              ? `${gwKeyId.trim()}::${gwPgKid.trim()}`
+            : gwProvider === 'payglocal'
+              ? `${gwPgForm.merchantId.trim()}::${gwPgForm.keyId.trim()}`
               : gwKeyId,
-        keySecret: gwProvider === 'bank_transfer' ? gwBankIfsc.trim() : gwKeySecret,
-        webhookSecret: gwWebhookSecret,
+        keySecret:
+          gwProvider === 'bank_transfer'
+            ? gwBankIfsc.trim()
+            : gwProvider === 'payglocal'
+              ? gwPgForm.privateKeyPem
+              : gwKeySecret,
+        webhookSecret: gwProvider === 'payglocal' ? gwPgForm.webhookSecret : gwWebhookSecret,
         publicConfig,
       }),
     });
     const body = (await res.json().catch(() => ({}))) as { error?: string; data?: { health_status?: string; last_error?: string | null } };
     if (!res.ok) { setFeedback(body.error ?? 'Could not save gateway.'); return; }
-    setGwLabel(''); setGwKeyId(''); setGwPgKid(''); setGwKeySecret(''); setGwWebhookSecret(''); setGwInstructions(''); setGwQrPath('');
+    setGwLabel(''); setGwKeyId(''); setGwPgForm(EMPTY_PAYGLOCAL_FORM); setGwKeySecret(''); setGwWebhookSecret(''); setGwInstructions(''); setGwQrPath('');
     setGwBankHolder(''); setGwBankName(''); setGwBankAccount(''); setGwBankIfsc(''); setGwBankBranch(''); setGwBankUpi('');
     setFeedback(
       body.data?.health_status === 'configuration_invalid'
@@ -671,20 +682,12 @@ export function PaymentsConsole() {
                 </label>
               </>
             ) : gwProvider === 'payglocal' ? (
-              <>
-                <label className="text-xs font-medium">Merchant ID (MID) *
-                  <input value={gwKeyId} onChange={(e) => setGwKeyId(e.target.value)} autoComplete="off" className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-xs" />
-                </label>
-                <label className="text-xs font-medium">Key ID (KID) *
-                  <input value={gwPgKid} onChange={(e) => setGwPgKid(e.target.value)} autoComplete="off" className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-xs" />
-                </label>
-                <label className="text-xs font-medium">Webhook HMAC Secret (x-gl-digest)
-                  <input type="password" value={gwWebhookSecret} onChange={(e) => setGwWebhookSecret(e.target.value)} autoComplete="new-password" className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-xs" />
-                </label>
-                <label className="md:col-span-2 lg:col-span-3 text-xs font-medium">Merchant RS256 Private Key (PEM — multi-line) *
-                  <textarea rows={4} value={gwKeySecret} onChange={(e) => setGwKeySecret(e.target.value)} placeholder={'-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----'} className="mt-1 w-full rounded-md border border-border bg-background p-2.5 font-mono text-[11px]" />
-                </label>
-              </>
+              <PayGlocalConfigFields
+                value={gwPgForm}
+                onChange={setGwPgForm}
+                environment={gwEnv}
+                isEditing={false}
+              />
             ) : (
               <>
                 <label className="text-xs font-medium">{gwSpec.credentialLabels.keyIdLabel}
@@ -717,6 +720,8 @@ export function PaymentsConsole() {
               <button type="submit" className="rounded-md bg-[#006B5C] px-4 py-2 text-xs font-semibold text-white">Save Encrypted Gateway</button>
             </div>
           </form>
+
+          {gwProvider === 'payglocal' && <PayGlocalSetupGuide />}
 
           <div className="overflow-x-auto rounded-xl border border-border bg-card" tabIndex={0} aria-label="Workspace connected payment gateways">
             <table className="w-full min-w-[680px] text-left text-xs">

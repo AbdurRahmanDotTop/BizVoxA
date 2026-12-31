@@ -96,6 +96,15 @@ export async function POST(request: NextRequest) {
       if (acctRaw) safePublicConfig.accountMasked = maskAccountNumber(acctRaw);
     }
     if (providerKey === 'payglocal') {
+      if (typeof safePublicConfig.payglocalPublicKeyPem === 'string') {
+        safePublicConfig.payglocalPublicKeyPem = normalizePemKey(safePublicConfig.payglocalPublicKeyPem);
+      }
+      if (typeof safePublicConfig.webhookPublicKeyPem === 'string') {
+        safePublicConfig.webhookPublicKeyPem = normalizePemKey(safePublicConfig.webhookPublicKeyPem);
+      }
+      if (typeof safePublicConfig.defaultCountry === 'string' && safePublicConfig.defaultCountry.trim()) {
+        safePublicConfig.defaultCountry = safePublicConfig.defaultCountry.trim().toUpperCase();
+      }
       const pg = parsePayGlocalCreds({
         rawKeyId: parsed.data.keyId,
         rawSecret: normalizedSecret,
@@ -105,6 +114,8 @@ export async function POST(request: NextRequest) {
       });
       if (pg.merchantId) safePublicConfig.merchantId = pg.merchantId;
       if (pg.keyId) safePublicConfig.keyId = pg.keyId;
+      safePublicConfig.encryptionMode = pg.encryptionMode;
+      safePublicConfig.webhookMode = pg.webhookMode;
     }
 
     const validation = validateGatewayConfiguration({
@@ -120,6 +131,13 @@ export async function POST(request: NextRequest) {
         ? 'operational'
         : 'configured'
       : 'configuration_invalid';
+    const webhookConfigured = Boolean(
+      parsed.data.webhookSecret.trim() ||
+        (providerKey === 'payglocal' &&
+          typeof safePublicConfig.webhookPublicKeyPem === 'string' &&
+          safePublicConfig.webhookPublicKeyPem.trim())
+    );
+    const startActive = validation.valid || GATEWAY_REGISTRY[providerKey].isOffline;
 
     const admin = createServiceClient();
     const { data: created, error } = await admin
@@ -134,13 +152,13 @@ export async function POST(request: NextRequest) {
         webhook_secret_enc: parsed.data.webhookSecret ? encrypt(parsed.data.webhookSecret) : '',
         key_version: 1,
         public_config: safePublicConfig,
-        is_active: true,
+        is_active: startActive,
         health_status: healthStatus,
         last_error: validation.valid ? null : validation.issues.join(' '),
         diagnostics_json: {
           issues: validation.issues,
           warnings: validation.warnings,
-          webhookConfigured: Boolean(parsed.data.webhookSecret.trim()),
+          webhookConfigured,
         },
       })
       .select('id, tenant_id, provider, environment, display_label, public_config, is_active, health_status, diagnostics_json, last_error, created_at')
@@ -188,7 +206,7 @@ export async function PATCH(request: NextRequest) {
     const admin = createServiceClient();
     const { data: existing } = await admin
       .from('payment_provider_connections')
-      .select('id, provider, environment')
+      .select('id, provider, environment, key_id_enc, key_secret_enc, webhook_secret_enc, public_config')
       .eq('id', parsed.data.id)
       .eq('tenant_id', ctx.tenantId)
       .maybeSingle();
@@ -197,9 +215,10 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ error: 'Payment gateway not found' }, { status: 404 });
     }
 
-    const nextEnv = parsed.data.environment ?? existing.environment;
+    const providerKey = existing.provider as PaymentProvider;
+    const nextEnv = (parsed.data.environment ?? existing.environment) as 'sandbox' | 'live';
     if (
-      existing.provider === 'stripe' &&
+      providerKey === 'stripe' &&
       parsed.data.keySecret &&
       !validateStripeKeyPrefix(parsed.data.keySecret, nextEnv)
     ) {
@@ -213,10 +232,81 @@ export async function PATCH(request: NextRequest) {
     if (parsed.data.displayLabel !== undefined) patch.display_label = parsed.data.displayLabel;
     if (parsed.data.environment !== undefined) patch.environment = parsed.data.environment;
     if (parsed.data.isActive !== undefined) patch.is_active = parsed.data.isActive;
-    if (parsed.data.publicConfig !== undefined) patch.public_config = parsed.data.publicConfig;
+    const nextCfg = parsed.data.publicConfig !== undefined
+      ? { ...parsed.data.publicConfig }
+      : { ...((existing.public_config ?? {}) as Record<string, unknown>) };
+    if (parsed.data.publicConfig !== undefined) {
+      if (providerKey === 'payglocal') {
+        if (typeof nextCfg.payglocalPublicKeyPem === 'string') {
+          nextCfg.payglocalPublicKeyPem = normalizePemKey(nextCfg.payglocalPublicKeyPem);
+        }
+        if (typeof nextCfg.webhookPublicKeyPem === 'string') {
+          nextCfg.webhookPublicKeyPem = normalizePemKey(nextCfg.webhookPublicKeyPem);
+        }
+        if (typeof nextCfg.defaultCountry === 'string' && nextCfg.defaultCountry.trim()) {
+          nextCfg.defaultCountry = nextCfg.defaultCountry.trim().toUpperCase();
+        }
+      }
+      patch.public_config = nextCfg;
+    }
+    const nextKeySecretRaw =
+      parsed.data.keySecret
+        ? providerKey === 'payglocal'
+          ? normalizePemKey(parsed.data.keySecret)
+          : parsed.data.keySecret
+        : undefined;
     if (parsed.data.keyId) patch.key_id_enc = encrypt(parsed.data.keyId);
-    if (parsed.data.keySecret) patch.key_secret_enc = encrypt(parsed.data.keySecret);
+    if (nextKeySecretRaw) patch.key_secret_enc = encrypt(nextKeySecretRaw);
     if (parsed.data.webhookSecret) patch.webhook_secret_enc = encrypt(parsed.data.webhookSecret);
+
+    if (
+      parsed.data.keyId ||
+      nextKeySecretRaw ||
+      parsed.data.webhookSecret ||
+      parsed.data.environment ||
+      parsed.data.publicConfig ||
+      parsed.data.isActive === true
+    ) {
+      const { decrypt } = await import('@/lib/whatsapp/encryption');
+      const effKeyId = parsed.data.keyId ?? (existing.key_id_enc ? decrypt(existing.key_id_enc) : '');
+      const effKeySec = nextKeySecretRaw ?? (existing.key_secret_enc ? decrypt(existing.key_secret_enc) : '');
+      const effWh = parsed.data.webhookSecret ?? (existing.webhook_secret_enc ? decrypt(existing.webhook_secret_enc) : '');
+      const v = validateGatewayConfiguration({
+        provider: providerKey,
+        environment: nextEnv,
+        keyId: effKeyId,
+        keySecret: effKeySec,
+        webhookSecret: effWh,
+        publicConfig: nextCfg,
+      });
+      if (parsed.data.isActive === true && !v.valid && !GATEWAY_REGISTRY[providerKey].isOffline) {
+        return NextResponse.json(
+          {
+            error: `Cannot enable ${GATEWAY_REGISTRY[providerKey].name}: ${v.issues.join(' ')}`,
+            issues: v.issues,
+          },
+          { status: 422 }
+        );
+      }
+      if (parsed.data.keyId || nextKeySecretRaw || parsed.data.webhookSecret || parsed.data.environment || parsed.data.publicConfig) {
+        patch.health_status = v.valid
+          ? GATEWAY_REGISTRY[providerKey].isOffline
+            ? 'operational'
+            : 'configured'
+          : 'configuration_invalid';
+        patch.last_error = v.valid ? null : v.issues.join(' ');
+        patch.diagnostics_json = {
+          issues: v.issues,
+          warnings: v.warnings,
+          webhookConfigured: Boolean(
+            effWh.trim() ||
+              (providerKey === 'payglocal' &&
+                typeof nextCfg.webhookPublicKeyPem === 'string' &&
+                nextCfg.webhookPublicKeyPem.trim())
+          ),
+        };
+      }
+    }
 
     const { data, error } = await admin
       .from('payment_provider_connections')

@@ -26,6 +26,14 @@ import type { PaymentProvider } from '@/lib/payments/adapter';
 import { useGlobalConfig } from '@/components/bizvoxa/global-config-provider';
 import { CurrencySelector } from '@/components/bizvoxa/currency-selector';
 import { toMinorUnits } from '@/lib/currency/global';
+import {
+  EMPTY_PAYGLOCAL_FORM,
+  PayGlocalConfigFields,
+  PayGlocalSetupGuide,
+  buildPayGlocalPublicConfig,
+  hydratePayGlocalForm,
+  type PayGlocalFormState,
+} from '@/components/bizvoxa/payglocal-config-section';
 import { StatusPill, formatDateTime, type TenantRow } from './types';
 
 interface PlatformGatewayRow {
@@ -176,7 +184,7 @@ export function PlatformGatewaysPanel() {
   const [env, setEnv] = useState<'sandbox' | 'live'>('sandbox');
   const [label, setLabel] = useState('');
   const [keyId, setKeyId] = useState('');
-  const [pgKid, setPgKid] = useState('');
+  const [pgForm, setPgForm] = useState<PayGlocalFormState>(EMPTY_PAYGLOCAL_FORM);
   const [keySecret, setKeySecret] = useState('');
   const [webhookSecret, setWebhookSecret] = useState('');
   const [bankHolder, setBankHolder] = useState('');
@@ -301,7 +309,7 @@ export function PlatformGatewaysPanel() {
 
   function resetGatewayForm() {
     setEditingGatewayId(null);
-    setLabel(''); setKeyId(''); setPgKid(''); setKeySecret(''); setWebhookSecret('');
+    setLabel(''); setKeyId(''); setPgForm(EMPTY_PAYGLOCAL_FORM); setKeySecret(''); setWebhookSecret('');
     setBankHolder(''); setBankName(''); setBankAccountNumber(''); setBankIfsc(''); setBankBranch(''); setBankUpiId('');
     setUpiVpa(''); setUpiPayee('BizVoxa'); setBankInstructions(''); setQrStoragePath(''); setIsDefault(false);
   }
@@ -314,7 +322,7 @@ export function PlatformGatewaysPanel() {
     setLabel(g.display_label);
     setIsDefault(g.is_default);
     setKeyId(typeof cfg.merchantId === 'string' ? cfg.merchantId : '');
-    setPgKid(typeof cfg.keyId === 'string' ? cfg.keyId : '');
+    setPgForm(g.provider === 'payglocal' ? hydratePayGlocalForm(cfg) : EMPTY_PAYGLOCAL_FORM);
     setKeySecret(''); setWebhookSecret('');
     setBankHolder(typeof cfg.accountHolder === 'string' ? cfg.accountHolder : '');
     setBankName(typeof cfg.bankName === 'string' ? cfg.bankName : '');
@@ -352,7 +360,7 @@ export function PlatformGatewaysPanel() {
 
   async function handleSaveGateway(e: React.FormEvent) {
     e.preventDefault();
-    const publicConfig: Record<string, unknown> = {};
+    let publicConfig: Record<string, unknown> = {};
     if (provider === 'upi_qr') {
       publicConfig.vpa = upiVpa.trim();
       publicConfig.payeeName = upiPayee.trim() || 'BizVoxa';
@@ -367,8 +375,7 @@ export function PlatformGatewaysPanel() {
       if (bankUpiId.trim()) publicConfig.upiId = bankUpiId.trim();
       if (bankInstructions.trim()) publicConfig.instructions = bankInstructions.trim();
     } else if (provider === 'payglocal') {
-      if (keyId.trim()) publicConfig.merchantId = keyId.trim();
-      if (pgKid.trim()) publicConfig.keyId = pgKid.trim();
+      publicConfig = buildPayGlocalPublicConfig(pgForm);
     } else if (spec.isOffline && bankInstructions.trim()) {
       publicConfig.instructions = bankInstructions.trim();
     }
@@ -388,9 +395,19 @@ export function PlatformGatewaysPanel() {
                   environment: spec.supportsSandbox ? env : 'live',
                   publicConfig,
                   isDefault,
-                  ...(keyId ? { keyId: provider === 'payglocal' && pgKid.trim() ? `${keyId.trim()}::${pgKid.trim()}` : keyId.trim() } : {}),
-                  ...(keySecret ? { keySecret } : {}),
-                  ...(webhookSecret ? { webhookSecret } : {}),
+                  ...(provider === 'payglocal'
+                    ? {
+                        ...(pgForm.merchantId.trim() && pgForm.keyId.trim()
+                          ? { keyId: `${pgForm.merchantId.trim()}::${pgForm.keyId.trim()}` }
+                          : {}),
+                        ...(pgForm.privateKeyPem.trim() ? { keySecret: pgForm.privateKeyPem } : {}),
+                        ...(pgForm.webhookSecret.trim() ? { webhookSecret: pgForm.webhookSecret } : {}),
+                      }
+                    : {
+                        ...(keyId ? { keyId: keyId.trim() } : {}),
+                        ...(keySecret ? { keySecret } : {}),
+                        ...(webhookSecret ? { webhookSecret } : {}),
+                      }),
                 }
               : {
                   provider,
@@ -401,11 +418,18 @@ export function PlatformGatewaysPanel() {
                       ? bankAccountNumber.trim()
                       : provider === 'upi_qr'
                         ? upiVpa.trim()
-                        : provider === 'payglocal' && pgKid.trim()
-                          ? `${keyId.trim()}::${pgKid.trim()}`
+                        : provider === 'payglocal'
+                          ? `${pgForm.merchantId.trim()}::${pgForm.keyId.trim()}`
                           : keyId.trim(),
-                  keySecret: provider === 'bank_transfer' ? bankIfsc.trim() : provider === 'upi_qr' ? upiPayee.trim() : keySecret,
-                  webhookSecret,
+                  keySecret:
+                    provider === 'bank_transfer'
+                      ? bankIfsc.trim()
+                      : provider === 'upi_qr'
+                        ? upiPayee.trim()
+                        : provider === 'payglocal'
+                          ? pgForm.privateKeyPem
+                          : keySecret,
+                  webhookSecret: provider === 'payglocal' ? pgForm.webhookSecret : webhookSecret,
                   publicConfig,
                   isDefault,
                 }
@@ -824,33 +848,23 @@ export function PlatformGatewaysPanel() {
             </label>
           </>
         ) : provider === 'payglocal' ? (
-          <>
-            <label className="text-xs font-medium">
-              Merchant ID (MID) *
-              <input value={keyId} onChange={(e) => setKeyId(e.target.value)} autoComplete="off" placeholder="e.g. bizvoxa_live" className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-xs" />
-            </label>
-            <label className="text-xs font-medium">
-              Key ID (KID) *
-              <input value={pgKid} onChange={(e) => setPgKid(e.target.value)} autoComplete="off" placeholder="e.g. 92a8e..." className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-xs" />
-            </label>
-            <label className="text-xs font-medium">
-              Webhook HMAC Secret (x-gl-digest)
-              <input type="password" value={webhookSecret} onChange={(e) => setWebhookSecret(e.target.value)} autoComplete="new-password" placeholder="From PayGlocal Dashboard" className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-xs" />
-            </label>
-            <label className="md:col-span-2 lg:col-span-3 text-xs font-medium">
-              Merchant RS256 Private Key (PEM — multi-line) *
-              <textarea
-                rows={4}
-                value={keySecret}
-                onChange={(e) => setKeySecret(e.target.value)}
-                placeholder={'-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----'}
-                className="mt-1 w-full rounded-md border border-border bg-background p-2.5 font-mono text-[11px]"
-              />
-              <span className="mt-1 block text-[11px] text-muted-foreground">
-                Paste the full RSA PEM private key from PayGlocal (NOT a short API secret). Stored AES-256-GCM encrypted at rest; leave blank when editing to keep the current key.
-              </span>
-            </label>
-          </>
+          <PayGlocalConfigFields
+            value={pgForm}
+            onChange={setPgForm}
+            environment={env}
+            isEditing={Boolean(editingGatewayId)}
+            webhookUrl={
+              editingGatewayId
+                ? (() => {
+                    const row = gateways.find((g) => g.id === editingGatewayId);
+                    return row?.webhook_url_hint && typeof window !== 'undefined'
+                      ? `${window.location.origin}${row.webhook_url_hint}`
+                      : null;
+                  })()
+                : null
+            }
+            onCopiedWebhook={() => setFeedback({ tone: 'ok', text: 'Copied PayGlocal webhook URL to clipboard.' })}
+          />
         ) : (
           <>
             <label className="text-xs font-medium">
@@ -916,10 +930,25 @@ export function PlatformGatewaysPanel() {
                     </p>
                   </td>
                   <td className="px-4 py-2.5 text-[11px] text-muted-foreground">
+                    {g.provider === 'payglocal' && (
+                      <div className="space-y-0.5 font-mono">
+                        {typeof g.public_config?.merchantId === 'string' && g.public_config.merchantId && (
+                          <p>MID: {g.public_config.merchantId}</p>
+                        )}
+                        {typeof g.public_config?.keyId === 'string' && g.public_config.keyId && (
+                          <p>KID: {g.public_config.keyId}</p>
+                        )}
+                        <p className="font-sans text-[10px]">
+                          {g.public_config?.encryptionMode === 'jwe_and_jws' ? 'JWE + JWS' : 'JWS only'}
+                          {' · '}
+                          {g.public_config?.webhookPublicKeyPem ? 'Webhook JWS key set' : g.diagnostics_json?.webhookConfigured ? 'Webhook HMAC set' : 'No webhook key'}
+                        </p>
+                      </div>
+                    )}
                     {typeof g.public_config?.vpa === 'string' && <p className="font-mono">VPA: {g.public_config.vpa}</p>}
                     {typeof g.public_config?.bankName === 'string' && <p>{g.public_config.bankName} · {String(g.public_config.ifscCode ?? '')}</p>}
                     {typeof g.public_config?.accountMasked === 'string' && <p className="font-mono">Acct: {g.public_config.accountMasked}</p>}
-                    {!g.public_config?.vpa && !g.public_config?.bankName && !g.public_config?.accountMasked && <span>Encrypted credentials</span>}
+                    {g.provider !== 'payglocal' && !g.public_config?.vpa && !g.public_config?.bankName && !g.public_config?.accountMasked && <span>Encrypted credentials</span>}
                   </td>
                   <td className="px-4 py-2.5 font-mono text-[11px]">
                     {g.webhook_url_hint ? (
@@ -993,6 +1022,9 @@ export function PlatformGatewaysPanel() {
           </tbody>
         </table>
       </div>
+
+      {/* Collapsible Step-by-Step PayGlocal GCC Setup & Troubleshooting Guide */}
+      <PayGlocalSetupGuide />
 
       {/* Payment Verification & Approvals Management (Full CRUD, Search, Filter, Sort, Pagination) */}
       <section className="space-y-4 rounded-xl border border-border bg-card p-5">

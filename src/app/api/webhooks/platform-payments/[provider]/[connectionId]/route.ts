@@ -3,7 +3,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
 import { reconcileVerifiedPayment, verifyCashfreeSignature, verifyHmacHexSignature } from '@/lib/payments/adapter';
 import { verifyStripeWebhookSignature } from '@/lib/payments/stripe';
-import { mapPayGlocalStatus, verifyPayGlocalDigest } from '@/lib/payments/payglocal';
+import { mapPayGlocalStatus, verifyPayGlocalWebhook, type PayGlocalWebhookMode } from '@/lib/payments/payglocal';
 import { verifyPayUReverseHash } from '@/lib/payments/payu';
 import { PayPalAdapter } from '@/lib/payments/paypal';
 import { verifyGatewayTransactionStatus, type DecryptedConnectionRow } from '@/lib/payments/checkout-engine';
@@ -98,6 +98,23 @@ export async function POST(
       transmissionTime: request.headers.get('paypal-transmission-time') ?? '',
       webhookEvent: payloadObj,
     }).catch(() => false);
+  } else if (provider === 'payglocal') {
+    const pubCfg = (connRow?.public_config ?? {}) as Record<string, unknown>;
+    const pgMode: PayGlocalWebhookMode =
+      pubCfg.webhookMode === 'jws' || pubCfg.webhookMode === 'hmac' ? pubCfg.webhookMode : 'auto';
+    const pgPubPem = typeof pubCfg.webhookPublicKeyPem === 'string' ? pubCfg.webhookPublicKeyPem : '';
+    if (!webhookSecret && !pgPubPem) {
+      return NextResponse.json({ error: 'Platform PayGlocal webhook verification key/secret not configured' }, { status: 503 });
+    }
+    const check = verifyPayGlocalWebhook({
+      rawBody,
+      jwsToken: request.headers.get('x-gl-webhook-token') ?? request.headers.get('x-gl-token'),
+      hmacDigest: request.headers.get('x-gl-digest'),
+      webhookMode: pgMode,
+      webhookPublicKeyPem: pgPubPem,
+      webhookSecret,
+    });
+    valid = check.valid;
   } else if (!webhookSecret) {
     return NextResponse.json({ error: 'Platform webhook secret not configured' }, { status: 503 });
   } else if (provider === 'razorpay') {
@@ -111,8 +128,6 @@ export async function POST(
     );
   } else if (provider === 'stripe') {
     valid = verifyStripeWebhookSignature(rawBody, request.headers.get('stripe-signature') ?? '', webhookSecret);
-  } else if (provider === 'payglocal') {
-    valid = verifyPayGlocalDigest(rawBody, request.headers.get('x-gl-digest') ?? '', webhookSecret);
   } else {
     valid = verifyHmacHexSignature(rawBody, request.headers.get(`x-${provider}-signature`) ?? '', webhookSecret);
   }

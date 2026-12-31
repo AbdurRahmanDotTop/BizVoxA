@@ -14,7 +14,13 @@
 import crypto from 'node:crypto';
 import type { PaymentProvider, PaymentStatus } from './adapter';
 import { decrypt } from '@/lib/whatsapp/encryption';
-import { PayGlocalAdapter, normalizePemKey } from './payglocal';
+import {
+  PayGlocalAdapter,
+  inspectPublicKeyOrCert,
+  normalizePemKey,
+  type PayGlocalEncryptionMode,
+  type PayGlocalWebhookMode,
+} from './payglocal';
 import { RazorpayAdapter } from './razorpay';
 import { CashfreeAdapter } from './cashfree';
 import { PayUAdapter } from './payu';
@@ -101,7 +107,7 @@ function safeDecrypt(val: string | null | undefined): { ok: boolean; value: stri
   }
 }
 
-/** Supports both legacy `MID::KID` and separate `publicConfig.merchantId` + `publicConfig.keyId`. */
+/** Supports both legacy `MID::KID` and full PayGlocal GCC Key Management metadata in `publicConfig`. */
 export function parsePayGlocalCreds(params: {
   rawKeyId: string;
   rawSecret: string;
@@ -112,12 +118,23 @@ export function parsePayGlocalCreds(params: {
   merchantId: string;
   keyId: string;
   privateKeyPem: string;
+  encryptionMode: PayGlocalEncryptionMode;
+  publicKeyId: string;
+  payglocalPublicKeyPem: string;
+  webhookMode: PayGlocalWebhookMode;
+  webhookPublicKeyPem: string;
   webhookSecret: string;
+  webhookKeyExpiresAt: string;
+  defaultCountry: string;
   issues: string[];
+  warnings: string[];
 } {
   const issues: string[] = [];
-  const cfgMid = typeof params.publicConfig.merchantId === 'string' ? params.publicConfig.merchantId.trim() : '';
-  const cfgKid = typeof params.publicConfig.keyId === 'string' ? params.publicConfig.keyId.trim() : '';
+  const warnings: string[] = [];
+  const cfg = params.publicConfig ?? {};
+
+  const cfgMid = typeof cfg.merchantId === 'string' ? cfg.merchantId.trim() : '';
+  const cfgKid = typeof cfg.keyId === 'string' ? cfg.keyId.trim() : '';
   let merchantId = cfgMid;
   let keyId = cfgKid;
 
@@ -131,28 +148,134 @@ export function parsePayGlocalCreds(params: {
     }
   }
 
+  const encryptionMode: PayGlocalEncryptionMode =
+    cfg.encryptionMode === 'jwe_and_jws' ? 'jwe_and_jws' : 'jws_only';
+  const publicKeyId = typeof cfg.publicKeyId === 'string' ? cfg.publicKeyId.trim() : '';
+  const payglocalPublicKeyPem =
+    typeof cfg.payglocalPublicKeyPem === 'string' ? normalizePemKey(cfg.payglocalPublicKeyPem) : '';
+
+  const webhookMode: PayGlocalWebhookMode =
+    cfg.webhookMode === 'jws' || cfg.webhookMode === 'hmac' ? cfg.webhookMode : 'auto';
+  const webhookPublicKeyPem =
+    typeof cfg.webhookPublicKeyPem === 'string' ? normalizePemKey(cfg.webhookPublicKeyPem) : '';
+  const webhookSecret = params.webhookSecret.trim();
+  const webhookKeyExpiresAt =
+    typeof cfg.webhookKeyExpiresAt === 'string' ? cfg.webhookKeyExpiresAt.trim() : '';
+  const defaultCountry =
+    typeof cfg.defaultCountry === 'string' && /^[A-Za-z]{3}$/.test(cfg.defaultCountry.trim())
+      ? cfg.defaultCountry.trim().toUpperCase()
+      : 'IND';
+
   const privateKeyPem = normalizePemKey(params.rawSecret);
 
-  if (!merchantId) issues.push('Missing PayGlocal Merchant ID (MID).');
-  if (!keyId) issues.push('Missing PayGlocal Key ID (KID). Enter it in the dedicated Key ID field (or use MID::KID format).');
+  // 1. Merchant ID & Private Key ID (KID)
+  if (!merchantId) {
+    issues.push('Missing PayGlocal Merchant ID (MID). Find it in GCC → Profile → My Account → TID Details.');
+  }
+  if (!keyId) {
+    issues.push('Missing Private Key ID (KID). Find it in GCC → Configure → Key Management System → RSA keys (e.g. kId-cTwVPjp5l2c3xHo3).');
+  } else if (merchantId && merchantId.toLowerCase() === keyId.toLowerCase()) {
+    issues.push(
+      'Private Key ID (KID) cannot be identical to Merchant ID (MID). Copy the active Key ID from PayGlocal Dashboard → Configure → Key Management System → RSA keys (starts with kId-... or UUID before the underscore in your .pem filename).'
+    );
+  }
+
+  // 2. Merchant RS256 Private Key (PEM)
   if (!privateKeyPem) {
-    issues.push('Missing PayGlocal Merchant RS256 Private Key (PEM).');
+    issues.push('Missing Merchant RS256 Private Key (PEM). Download it once when generating an RSA key in PayGlocal KMS.');
+  } else if (/PUBLIC KEY|BEGIN CERTIFICATE/i.test(privateKeyPem) && !/PRIVATE KEY/i.test(privateKeyPem)) {
+    issues.push(
+      'A public key or certificate was pasted into the Merchant Private Key field. Paste your downloaded RSA PRIVATE KEY (.pem) here — put PayGlocal\'s certificate in the "PayGlocal Public Certificate" field instead.'
+    );
   } else if (!privateKeyPem.includes('BEGIN') || !privateKeyPem.includes('PRIVATE KEY')) {
     issues.push(
-      'PayGlocal Private Key must be a valid RSA PEM private key starting with "-----BEGIN PRIVATE KEY-----" (do not paste a short API secret).'
+      'Merchant Private Key must be a valid RSA PEM private key starting with "-----BEGIN PRIVATE KEY-----" (do not paste a short API secret).'
     );
   } else {
     try {
       const keyObj = crypto.createPrivateKey(privateKeyPem);
       if (keyObj.asymmetricKeyType !== 'rsa') {
         issues.push(`PayGlocal private key must be RSA (got ${keyObj.asymmetricKeyType ?? 'unknown'}).`);
+      } else {
+        const modLen = keyObj.asymmetricKeyDetails?.modulusLength ?? 0;
+        if (modLen > 0 && modLen < 2048) {
+          warnings.push(`Merchant RSA private key modulus is ${modLen}-bit; PayGlocal recommends 2048-bit or higher.`);
+        }
       }
     } catch {
-      issues.push('PayGlocal RS256 Private Key PEM could not be parsed by OpenSSL/Node crypto. Re-copy the full PEM including BEGIN/END lines.');
+      issues.push('Merchant RS256 Private Key PEM could not be parsed. Re-upload the .pem file downloaded from PayGlocal KMS including BEGIN/END lines.');
     }
   }
 
-  return { merchantId, keyId, privateKeyPem, webhookSecret: params.webhookSecret.trim(), issues };
+  // 3. PayGlocal Public Certificate (for JWE message-level encryption)
+  if (encryptionMode === 'jwe_and_jws') {
+    if (!payglocalPublicKeyPem) {
+      issues.push('JWE + JWS mode requires PayGlocal Public Certificate (RSA_PUBCERT) from GCC → Key Management System → PayGlocal certificate.');
+    } else {
+      const certInfo = inspectPublicKeyOrCert(payglocalPublicKeyPem);
+      if (!certInfo.valid) {
+        issues.push(`PayGlocal Public Certificate invalid: ${certInfo.error ?? 'Check PEM format.'}`);
+      } else if (certInfo.isExpired) {
+        issues.push(`PayGlocal Public Certificate expired on ${certInfo.validToIso?.slice(0, 10) ?? 'unknown'}. Re-download the active certificate from PayGlocal KMS.`);
+      }
+    }
+  } else if (payglocalPublicKeyPem) {
+    const certInfo = inspectPublicKeyOrCert(payglocalPublicKeyPem);
+    if (!certInfo.valid) {
+      warnings.push(`Optional PayGlocal Public Certificate looks invalid: ${certInfo.error ?? 'Check PEM.'}`);
+    } else if (certInfo.isExpired) {
+      warnings.push(`Stored PayGlocal Public Certificate expired on ${certInfo.validToIso?.slice(0, 10) ?? 'unknown'}.`);
+    }
+  }
+
+  // 4. Webhook Verification (WEBHOOK_RSA_JWS and/or x-gl-digest HMAC)
+  if (webhookPublicKeyPem) {
+    const whInfo = inspectPublicKeyOrCert(webhookPublicKeyPem);
+    if (!whInfo.valid) {
+      issues.push(`Webhook JWS Public Key invalid: ${whInfo.error ?? 'Check PEM format.'}`);
+    } else if (whInfo.isExpired) {
+      warnings.push(`Webhook JWS Public Key certificate expired on ${whInfo.validToIso?.slice(0, 10) ?? 'unknown'}. Request a fresh key from PayGlocal.`);
+    }
+  }
+  if (webhookKeyExpiresAt) {
+    const expMs = Date.parse(webhookKeyExpiresAt);
+    if (Number.isFinite(expMs)) {
+      const daysLeft = Math.floor((expMs - Date.now()) / 86_400_000);
+      if (daysLeft < 0) {
+        warnings.push(`PayGlocal Webhook JWS Key expired on ${webhookKeyExpiresAt.slice(0, 10)}. Check GCC → Webhook JWS keys and rotate before relying on webhooks.`);
+      } else if (daysLeft <= 30) {
+        warnings.push(`PayGlocal Webhook JWS Key expires in ${daysLeft} day(s) (${webhookKeyExpiresAt.slice(0, 10)}).`);
+      }
+    }
+  }
+
+  if (webhookMode === 'jws' && !webhookPublicKeyPem) {
+    issues.push('Webhook mode is set to JWS, but Webhook JWS Public Key (WEBHOOK_RSA_JWS) is empty.');
+  } else if (webhookMode === 'hmac' && !webhookSecret) {
+    issues.push('Webhook mode is set to HMAC, but Webhook HMAC Secret (x-gl-digest) is empty.');
+  } else if (webhookMode === 'auto' && !webhookPublicKeyPem && !webhookSecret) {
+    warnings.push('Neither Webhook JWS Public Key nor HMAC Secret is set — automatic webhook settlement stays blocked until at least one is configured.');
+  }
+
+  if (typeof cfg.defaultCountry === 'string' && cfg.defaultCountry.trim() && !/^[A-Za-z]{3}$/.test(cfg.defaultCountry.trim())) {
+    warnings.push('Default Billing Country should be a 3-letter ISO code (e.g. IND, USA, GBR).');
+  }
+
+  return {
+    merchantId,
+    keyId,
+    privateKeyPem,
+    encryptionMode,
+    publicKeyId,
+    payglocalPublicKeyPem,
+    webhookMode,
+    webhookPublicKeyPem,
+    webhookSecret,
+    webhookKeyExpiresAt,
+    defaultCountry,
+    issues,
+    warnings,
+  };
 }
 
 export function validateGatewayConfiguration(params: {
@@ -171,7 +294,7 @@ export function validateGatewayConfiguration(params: {
   if (params.provider === 'payglocal') {
     const pg = parsePayGlocalCreds({ rawKeyId: keyId, rawSecret: keySecret, webhookSecret, publicConfig, environment });
     issues.push(...pg.issues);
-    if (!webhookSecret) warnings.push('Webhook HMAC secret (x-gl-digest) is blank — automatic webhook settlement will stay blocked until added.');
+    warnings.push(...pg.warnings);
   } else if (params.provider === 'razorpay') {
     if (!keyId) issues.push('Missing Razorpay Key ID.');
     else if (environment === 'sandbox' && !keyId.startsWith('rzp_test_')) {
@@ -348,18 +471,28 @@ export async function createRealCheckoutSession(params: {
           merchantId: pg.merchantId,
           keyId: pg.keyId,
           privateKeyPem: pg.privateKeyPem,
-          webhookSecret: pg.webhookSecret,
+          encryptionMode: pg.encryptionMode,
+          publicKeyId: pg.publicKeyId || undefined,
+          payglocalPublicKeyPem: pg.payglocalPublicKeyPem || undefined,
+          webhookMode: pg.webhookMode,
+          webhookPublicKeyPem: pg.webhookPublicKeyPem || undefined,
+          webhookSecret: pg.webhookSecret || undefined,
+          defaultCountry: pg.defaultCountry,
           environment: conn.environment,
         },
         fetchImpl
       );
       const res = await adapter.initiatePayCollect({
         merchantTxnId: params.referenceId,
+        merchantUniqueId: params.idempotencyKey,
         amountMinor: params.amountMinor,
         currency: params.currency,
         decimalDigits: params.decimalDigits ?? 2,
         callbackUrl: params.callbackUrl,
         customerEmail: params.customerEmail,
+        customerName: params.customerName,
+        customerPhone: params.customerPhone,
+        countryIso3: pg.defaultCountry,
       });
       if (!res.redirectUrl || !res.gid) {
         throw new GatewayDiagnosticError(
@@ -712,7 +845,12 @@ export async function testGatewayConnection(
   const keyId = safeDecrypt(conn.key_id_enc);
   const keySec = safeDecrypt(conn.key_secret_enc);
   const wh = safeDecrypt(conn.webhook_secret_enc);
-  const webhookConfigured = Boolean(wh.ok && wh.value.trim().length > 0);
+  const webhookConfigured = Boolean(
+    (wh.ok && wh.value.trim().length > 0) ||
+      (conn.provider === 'payglocal' &&
+        typeof conn.public_config?.webhookPublicKeyPem === 'string' &&
+        conn.public_config.webhookPublicKeyPem.trim().length > 0)
+  );
 
   if (!keyId.ok || !keySec.ok || !wh.ok) {
     return {
