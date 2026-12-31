@@ -7,6 +7,7 @@ import {
   CreditCard,
   DatabaseBackup,
   Flag,
+  Landmark,
   LayoutDashboard,
   LifeBuoy,
   Menu,
@@ -23,6 +24,7 @@ import { TrackingTagsAdmin } from '@/components/bizvoxa/tracking-tags-admin';
 import { CompaniesPanel } from './companies-panel';
 import { UsersPanel } from './users-panel';
 import { FlagsCmsPanel, PlansPanel, SettingsPanel } from './plans-flags-settings-panels';
+import { PlatformGatewaysPanel } from './platform-gateways-panel';
 import { AuditLogsPanel, IntegrationsPanel, SupportInquiriesPanel } from './ops-integrations-audit-panels';
 import { BackupsPanel } from './backups-panel';
 import { formatBytes, formatDateTime } from './types';
@@ -32,6 +34,7 @@ type TabKey =
   | 'companies'
   | 'users'
   | 'plans'
+  | 'platform-gateways'
   | 'flags'
   | 'settings'
   | 'integrations'
@@ -65,6 +68,7 @@ const NAV_ITEMS: ReadonlyArray<{ key: TabKey; label: string; icon: typeof Layout
   { key: 'companies', label: 'Companies / Tenants', icon: Building2 },
   { key: 'users', label: 'Users & Roles', icon: Users },
   { key: 'plans', label: 'Plans & Billing', icon: CreditCard },
+  { key: 'platform-gateways', label: 'Platform Gateways & Revenue', icon: Landmark },
   { key: 'flags', label: 'Modules, Flags & CMS', icon: Flag },
   { key: 'settings', label: 'Platform Settings', icon: Settings },
   { key: 'integrations', label: 'Integrations', icon: Plug },
@@ -212,6 +216,7 @@ export function SuperAdminControlCenter({ operatorEmail }: { operatorEmail?: str
                   <div className="mt-3 flex flex-wrap gap-2">
                     <button type="button" onClick={() => setTab('companies')} className="rounded-lg bg-[#006B5C] px-3 py-1.5 text-xs font-semibold text-white">Manage Companies</button>
                     <button type="button" onClick={() => setTab('users')} className="rounded-lg border border-border px-3 py-1.5 text-xs font-semibold hover:bg-muted">Create / Manage Users</button>
+                    <button type="button" onClick={() => setTab('platform-gateways')} className="rounded-lg border border-border px-3 py-1.5 text-xs font-semibold hover:bg-muted">Platform Gateways (7)</button>
                     <button type="button" onClick={() => setTab('backups')} className="rounded-lg bg-[#101828] px-3 py-1.5 text-xs font-semibold text-white">Company &amp; Platform Backups</button>
                     <button type="button" onClick={() => setTab('tracking')} className="rounded-lg border border-border px-3 py-1.5 text-xs font-semibold hover:bg-muted">GTM &amp; Tawk.to CRUD</button>
                   </div>
@@ -240,6 +245,7 @@ export function SuperAdminControlCenter({ operatorEmail }: { operatorEmail?: str
           {tab === 'companies' && <CompaniesPanel onBackupCreated={() => void loadOverview()} />}
           {tab === 'users' && <UsersPanel />}
           {tab === 'plans' && <PlansPanel />}
+          {tab === 'platform-gateways' && <PlatformGatewaysPanel />}
           {tab === 'flags' && <FlagsCmsPanel />}
           {tab === 'settings' && <SettingsPanel />}
           {tab === 'integrations' && <IntegrationsPanel />}

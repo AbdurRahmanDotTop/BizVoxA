@@ -1,5 +1,7 @@
-import { BookingQrPreview } from '@/components/bizvoxa/booking-qr-preview';
+import { PublicBookingClient } from '@/components/bizvoxa/public-booking-client';
 import { Breadcrumbs } from '@/components/bizvoxa/templates';
+
+export const dynamic = 'force-dynamic';
 
 export default async function PublicBusinessBookingPage({
   params,
@@ -14,10 +16,10 @@ export default async function PublicBusinessBookingPage({
         Public Booking Page — <span className="font-mono text-[#006B5C]">{slug}</span>
       </h1>
       <p className="mt-2 text-sm text-[#475467]">
-        Shares the exact same PostgreSQL availability, seats/resources, and atomic hold engine as WhatsApp chat and Flows. Live slots populate once this business slug is active in Supabase.
+        Shares the exact same PostgreSQL availability, seats/resources, and atomic hold engine as WhatsApp chat and Flows.
       </p>
       <div className="mt-8">
-        <BookingQrPreview />
+        <PublicBookingClient slug={slug} />
       </div>
     </div>
   );

@@ -1,8 +1,10 @@
 import type { Metadata } from 'next';
-import { getPublicPricingPayload } from '@/lib/cms/catalog';
+import { getLivePublicPricingPayload } from '@/lib/cms/live-pricing';
 import { PricingSection } from '@/components/bizvoxa/pricing-section';
 import { FaqAccordion } from '@/components/bizvoxa/faq-accordion';
 import { Breadcrumbs } from '@/components/bizvoxa/templates';
+
+export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
   title: 'Pricing',
@@ -11,8 +13,8 @@ export const metadata: Metadata = {
   alternates: { canonical: '/pricing' },
 };
 
-export default function PricingPage() {
-  const cms = getPublicPricingPayload();
+export default async function PricingPage() {
+  const cms = await getLivePublicPricingPayload();
   const pricingFaqs = cms.faqs.filter((f) =>
     ['meta-charges', 'byok-ai', 'payment-settlement', 'pricing-pending', 'free-tier-honesty'].includes(f.id)
   );
@@ -25,7 +27,7 @@ export default function PricingPage() {
           Transparent workspace plans with separate pass-through fees
         </h1>
         <p className="mt-4 text-base leading-7 text-[#475467]">
-          Compare all five tiers below. Final rupee subscription amounts remain admin-managed CMS placeholders until approved by the owner.
+          Compare all five tiers below. Rates are managed live from the BizVoxa Super Admin Console; third-party Meta, AI, and payment-gateway charges are billed separately.
         </p>
       </div>
       <PricingSection
@@ -34,6 +36,7 @@ export default function PricingPage() {
         passThroughDisclosures={cms.passThroughDisclosures}
         comparisonRows={cms.comparisonRows}
         showFullComparison
+        hasLivePricing={cms.hasLivePricing}
       />
       <section className="mx-auto mt-16 max-w-4xl">
         <h2 className="text-2xl font-bold text-[#101828]">Pricing FAQ</h2>

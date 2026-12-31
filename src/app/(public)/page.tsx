@@ -1,11 +1,14 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { ArrowRight, CheckCircle2, Layers, ShieldCheck, Zap } from 'lucide-react';
-import { BIZVOXA_BUSINESS, getPublicPricingPayload } from '@/lib/cms/catalog';
+import { BIZVOXA_BUSINESS } from '@/lib/cms/catalog';
+import { getLivePublicPricingPayload } from '@/lib/cms/live-pricing';
 import { StatusBadge } from '@/components/bizvoxa/status-badge';
 import { BookingQrPreview } from '@/components/bizvoxa/booking-qr-preview';
 import { PricingSection } from '@/components/bizvoxa/pricing-section';
 import { FaqAccordion } from '@/components/bizvoxa/faq-accordion';
+
+export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
   title: 'BizVoxa — Turn every WhatsApp conversation into a managed business journey',
@@ -14,8 +17,8 @@ export const metadata: Metadata = {
   alternates: { canonical: '/' },
 };
 
-export default function HomePage() {
-  const cms = getPublicPricingPayload();
+export default async function HomePage() {
+  const cms = await getLivePublicPricingPayload();
 
   const jsonLd = {
     '@context': 'https://schema.org',
@@ -176,6 +179,7 @@ export default function HomePage() {
           passThroughDisclosures={cms.passThroughDisclosures}
           comparisonRows={cms.comparisonRows}
           showFullComparison
+          hasLivePricing={cms.hasLivePricing}
         />
       </section>
 

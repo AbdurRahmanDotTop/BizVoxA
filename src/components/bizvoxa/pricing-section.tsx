@@ -12,6 +12,7 @@ export function PricingSection({
   passThroughDisclosures,
   comparisonRows,
   showFullComparison = true,
+  hasLivePricing = false,
 }: {
   plans: readonly (CmsPlan & { monthlyLabel: string; annualLabel: string })[];
   addons: readonly BizVoxaAddon[];
@@ -22,6 +23,7 @@ export function PricingSection({
     values: Record<PlanCode, string>;
   }[];
   showFullComparison?: boolean;
+  hasLivePricing?: boolean;
 }) {
   const [interval, setInterval] = useState<'monthly' | 'annual'>('monthly');
 
@@ -29,10 +31,17 @@ export function PricingSection({
     <div className="space-y-12">
       {/* Billing Toggle */}
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <p className="inline-flex items-center gap-2 rounded-full border border-[#9A4430]/25 bg-[#FFEDE9] px-3.5 py-1.5 text-xs font-semibold text-[#5D1807]">
-          <Info className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          <span>CMS-managed placeholders — final rupee rates awaiting owner approval.</span>
-        </p>
+        {hasLivePricing ? (
+          <p className="inline-flex items-center gap-2 rounded-full border border-[#006B5C]/25 bg-[#E6F4EE] px-3.5 py-1.5 text-xs font-semibold text-[#00473D]">
+            <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>Live owner-managed pricing — pass-through fees billed separately.</span>
+          </p>
+        ) : (
+          <p className="inline-flex items-center gap-2 rounded-full border border-[#9A4430]/25 bg-[#FFEDE9] px-3.5 py-1.5 text-xs font-semibold text-[#5D1807]">
+            <Info className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>CMS-managed placeholders — final rupee rates awaiting owner approval.</span>
+          </p>
+        )}
 
         <div
           role="group"
@@ -185,7 +194,7 @@ export function PricingSection({
                   </td>
                   {plans.map((p) => (
                     <td key={p.code} className="px-4 py-3 text-xs text-[#475467]">
-                      {row.values[p.code]}
+                      {row.values[p.code] ?? 'Configured in plan'}
                     </td>
                   ))}
                 </tr>

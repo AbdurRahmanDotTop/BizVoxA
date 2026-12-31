@@ -1,17 +1,17 @@
 import { NextResponse } from 'next/server';
-import { getPublicPricingPayload } from '@/lib/cms/catalog';
+import { getLivePublicPricingPayload } from '@/lib/cms/live-pricing';
 
 export const dynamic = 'force-dynamic';
 
 /**
- * Public read-only CMS pricing/catalog payload (PRD-P1 §P1.4, PRD-P2 §P2.3).
+ * Public read-only CMS pricing/catalog payload backed by live `public.plans`.
  * Never exposes private tenant rows, secrets, or invented rupee amounts.
  */
 export async function GET() {
-  const payload = getPublicPricingPayload();
+  const payload = await getLivePublicPricingPayload();
   return NextResponse.json(payload, {
     headers: {
-      'Cache-Control': 'public, s-maxage=60, stale-while-revalidate=300',
+      'Cache-Control': 'no-store',
     },
   });
 }

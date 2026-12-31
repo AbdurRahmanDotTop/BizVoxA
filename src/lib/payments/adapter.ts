@@ -6,7 +6,14 @@
 
 import crypto from 'node:crypto';
 
-export type PaymentProvider = 'razorpay' | 'cashfree' | 'payu';
+export type PaymentProvider =
+  | 'razorpay'
+  | 'cashfree'
+  | 'payu'
+  | 'stripe'
+  | 'paypal'
+  | 'bank_transfer'
+  | 'cash';
 
 export type PaymentStatus =
   | 'created'

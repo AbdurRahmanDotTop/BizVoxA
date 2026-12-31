@@ -178,17 +178,23 @@ export async function collectTenantSlice(
   const includedTables: string[] = ['tenants'];
   let recordCount = 1; // the tenant row itself
 
-  for (const spec of TENANT_BACKUP_SPECS) {
-    // Handle agency_client_links column name difference cleanly
-    const filterCol = spec.table === 'agency_client_links' ? 'agency_tenant_id' : 'tenant_id';
-    const { data, error } = await admin
-      .from(spec.table)
-      .select(spec.columns)
-      .eq(filterCol, tenantId);
-    if (error || !data) continue;
-    const rows = data as unknown as Array<Record<string, unknown>>;
-    tables[spec.table] = rows;
-    includedTables.push(spec.table);
+  // Fetch all tenant-scoped tables in parallel for fast company & platform backups
+  const results = await Promise.all(
+    TENANT_BACKUP_SPECS.map(async (spec) => {
+      const filterCol = spec.table === 'agency_client_links' ? 'agency_tenant_id' : 'tenant_id';
+      const { data, error } = await admin
+        .from(spec.table)
+        .select(spec.columns)
+        .eq(filterCol, tenantId);
+      return { table: spec.table, data, error };
+    })
+  );
+
+  for (const res of results) {
+    if (res.error || !res.data) continue;
+    const rows = res.data as unknown as Array<Record<string, unknown>>;
+    tables[res.table] = rows;
+    includedTables.push(res.table);
     recordCount += rows.length;
   }
 

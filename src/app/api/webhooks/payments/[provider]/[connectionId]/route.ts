@@ -2,23 +2,27 @@ import crypto from 'node:crypto';
 import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
 import { verifyCashfreeSignature, verifyHmacHexSignature } from '@/lib/payments/adapter';
+import { verifyStripeWebhookSignature } from '@/lib/payments/stripe';
 import { emitLog } from '@/lib/observability/redact-logger';
 import { createServiceClient } from '@/lib/supabase/service';
 import { decrypt } from '@/lib/whatsapp/encryption';
 
 /**
- * Tenant-scoped payment gateway webhook ingress (PRD-P8 §P8.3).
- * ALWAYS reads exact raw bytes BEFORE JSON parsing, looks up the tenant's
- * encrypted webhook secret when Supabase is configured (falling back to
- * `PAYMENT_WEBHOOK_SECRET_${PROVIDER}` for sandbox tests), fails closed on
- * missing/bad signature, and records redacted dedup events when DB is live.
+ * Tenant-scoped payment gateway webhook ingress (PRD-P8 §P8.3, Master PRD v2).
+ * Strictly isolated from Platform webhooks (`/api/webhooks/platform-payments/*`).
+ * Rejects offline methods (`bank_transfer`, `cash`), reads exact raw bytes BEFORE
+ * JSON parsing, verifies signature against tenant-owned encrypted webhook secret,
+ * and records redacted dedup events when DB is live.
  */
 export async function POST(
   request: NextRequest,
   context: { params: Promise<{ provider: string; connectionId: string }> }
 ) {
   const { provider, connectionId } = await context.params;
-  if (!['razorpay', 'cashfree', 'payu'].includes(provider)) {
+  if (provider === 'bank_transfer' || provider === 'cash') {
+    return NextResponse.json({ error: 'Offline payment methods do not accept automated webhooks.' }, { status: 400 });
+  }
+  if (!['razorpay', 'cashfree', 'payu', 'stripe', 'paypal'].includes(provider)) {
     return NextResponse.json({ error: 'Unsupported provider' }, { status: 404 });
   }
 
@@ -73,8 +77,11 @@ export async function POST(
     const sig = request.headers.get('x-webhook-signature') ?? '';
     const ts = request.headers.get('x-webhook-timestamp') ?? '';
     valid = verifyCashfreeSignature(rawBody, ts, sig, webhookSecret);
+  } else if (provider === 'stripe') {
+    const sig = request.headers.get('stripe-signature') ?? '';
+    valid = verifyStripeWebhookSignature(rawBody, sig, webhookSecret);
   } else {
-    const sig = request.headers.get('x-payu-signature') ?? '';
+    const sig = request.headers.get(`x-${provider}-signature`) ?? '';
     valid = verifyHmacHexSignature(rawBody, sig, webhookSecret);
   }
 
@@ -90,6 +97,7 @@ export async function POST(
       const admin = createServiceClient();
       const eventId =
         request.headers.get('x-razorpay-event-id') ??
+        request.headers.get('stripe-event-id') ??
         request.headers.get('x-webhook-id') ??
         `${connectionId}:${crypto.createHash('sha256').update(rawBody).digest('hex')}`;
       await admin.from('payment_webhook_events').insert({
@@ -105,5 +113,5 @@ export async function POST(
     }
   }
 
-  return NextResponse.json({ ok: true, accepted: true, provider, connectionId }, { status: 200 });
+  return NextResponse.json({ ok: true, accepted: true, scope: 'tenant', provider, connectionId }, { status: 200 });
 }

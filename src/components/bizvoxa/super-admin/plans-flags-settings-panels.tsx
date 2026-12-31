@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { CreditCard, Flag, Plus, RefreshCw, Settings, Trash2 } from 'lucide-react';
+import { CreditCard, Flag, Pencil, Plus, RefreshCw, Settings, Trash2 } from 'lucide-react';
 import { StatusPill, type TenantRow } from './types';
 
 interface PlanRow {
@@ -35,6 +35,18 @@ export function PlansPanel() {
   const [name, setName] = useState('');
   const [monthlyInr, setMonthlyInr] = useState('');
   const [annualInr, setAnnualInr] = useState('');
+
+  // Inline Edit Plan modal/card state
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editDesc, setEditDesc] = useState('');
+  const [editMonthly, setEditMonthly] = useState('');
+  const [editAnnual, setEditAnnual] = useState('');
+  const [editCurrency, setEditCurrency] = useState('INR');
+  const [editCustomQuote, setEditCustomQuote] = useState(false);
+  const [editPublic, setEditPublic] = useState(true);
+  const [editActive, setEditActive] = useState(true);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const [subTenantId, setSubTenantId] = useState('');
   const [subPlanId, setSubPlanId] = useState('');
@@ -105,6 +117,53 @@ export function PlansPanel() {
     if (res.ok) { setFeedback(`Plan ${p.name} updated.`); await load(); }
   }
 
+  function startEditPlan(p: PlanRow) {
+    setEditingId(p.id);
+    setEditName(p.name);
+    setEditDesc(p.description ?? '');
+    setEditMonthly(p.monthly_price_minor === null ? '' : String(p.monthly_price_minor / 100));
+    setEditAnnual(p.annual_price_minor === null ? '' : String(p.annual_price_minor / 100));
+    setEditCurrency(p.currency || 'INR');
+    setEditCustomQuote(p.is_custom_quote);
+    setEditPublic(p.is_public);
+    setEditActive(p.is_active);
+  }
+
+  async function saveEditedPlan(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingId) return;
+    setFeedback(null);
+    const res = await fetch(`/api/admin/plans/${editingId}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name: editName,
+        description: editDesc,
+        monthlyPriceMinor: editMonthly.trim() === '' ? null : Math.round(Number(editMonthly) * 100),
+        annualPriceMinor: editAnnual.trim() === '' ? null : Math.round(Number(editAnnual) * 100),
+        currency: editCurrency.toUpperCase(),
+        isCustomQuote: editCustomQuote,
+        isPublic: editPublic,
+        isActive: editActive,
+      }),
+    });
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    if (!res.ok) { setFeedback(body.error ?? 'Could not update plan.'); return; }
+    setEditingId(null);
+    setFeedback('Plan updated — live changes now reflect on /pricing and / homepage.');
+    await load();
+  }
+
+  async function deletePlan(id: string) {
+    setFeedback(null);
+    const res = await fetch(`/api/admin/plans/${id}`, { method: 'DELETE' });
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    setConfirmDeleteId(null);
+    if (!res.ok) { setFeedback(body.error ?? 'Could not delete plan.'); return; }
+    setFeedback('Plan deleted.');
+    await load();
+  }
+
   async function assignSub(e: React.FormEvent) {
     e.preventDefault();
     const res = await fetch('/api/admin/subscriptions', {
@@ -145,15 +204,69 @@ export function PlansPanel() {
                 <td className="px-4 py-2.5 font-mono text-xs">{p.is_custom_quote ? 'Custom quote' : p.annual_price_minor === null ? 'Pending owner' : `${p.currency} ${(p.annual_price_minor / 100).toFixed(2)}`}</td>
                 <td className="px-4 py-2.5"><StatusPill status={p.is_active ? 'active' : 'disabled'} /></td>
                 <td className="px-4 py-2.5">
-                  <button type="button" onClick={() => void togglePlanActive(p)} className="rounded border border-border px-2 py-1 text-xs hover:bg-muted">
-                    {p.is_active ? 'Deactivate' : 'Activate'}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button type="button" onClick={() => startEditPlan(p)} className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs hover:bg-muted">
+                      <Pencil className="h-3 w-3" aria-hidden="true" />Edit
+                    </button>
+                    <button type="button" onClick={() => void togglePlanActive(p)} className="rounded border border-border px-2 py-1 text-xs hover:bg-muted">
+                      {p.is_active ? 'Deactivate' : 'Activate'}
+                    </button>
+                    {confirmDeleteId === p.id ? (
+                      <span className="inline-flex items-center gap-1">
+                        <button type="button" onClick={() => void deletePlan(p.id)} className="rounded bg-[#BA1A1A] px-2 py-1 text-xs text-white">Confirm</button>
+                        <button type="button" onClick={() => setConfirmDeleteId(null)} className="rounded border border-border px-2 py-1 text-xs">Cancel</button>
+                      </span>
+                    ) : (
+                      <button type="button" aria-label={`Delete plan ${p.name}`} onClick={() => setConfirmDeleteId(p.id)} className="rounded border border-border p-1 text-[#BA1A1A] hover:bg-muted">
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
+
+      {editingId && (
+        <form onSubmit={(e) => void saveEditedPlan(e)} className="grid gap-3 rounded-xl border-2 border-[#006B5C]/40 bg-card p-5 sm:grid-cols-2 lg:grid-cols-3">
+          <h3 className="sm:col-span-2 lg:col-span-3 text-sm font-bold text-[#006B5C]">
+            Edit Platform Plan (updates /pricing &amp; / live!)
+          </h3>
+          <label className="text-xs font-medium">
+            Plan Name
+            <input required value={editName} onChange={(e) => setEditName(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 text-sm" />
+          </label>
+          <label className="text-xs font-medium">
+            Monthly Price ({editCurrency}, blank = Pending owner)
+            <input type="number" step="0.01" min={0} value={editMonthly} onChange={(e) => setEditMonthly(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-sm" />
+          </label>
+          <label className="text-xs font-medium">
+            Annual Price ({editCurrency}, blank = Pending owner)
+            <input type="number" step="0.01" min={0} value={editAnnual} onChange={(e) => setEditAnnual(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-sm" />
+          </label>
+          <label className="text-xs font-medium">
+            Currency (ISO 3-letter)
+            <input maxLength={3} value={editCurrency} onChange={(e) => setEditCurrency(e.target.value.toUpperCase())} className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-sm" />
+          </label>
+          <label className="sm:col-span-2 text-xs font-medium">
+            Description
+            <input value={editDesc} onChange={(e) => setEditDesc(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 text-sm" />
+          </label>
+          <div className="sm:col-span-2 lg:col-span-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap gap-4 text-xs">
+              <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={editCustomQuote} onChange={(e) => setEditCustomQuote(e.target.checked)} />Custom quote</label>
+              <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={editPublic} onChange={(e) => setEditPublic(e.target.checked)} />Show on /pricing</label>
+              <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={editActive} onChange={(e) => setEditActive(e.target.checked)} />Active</label>
+            </div>
+            <div className="flex gap-2">
+              <button type="button" onClick={() => setEditingId(null)} className="rounded-md border border-border px-4 py-2 text-xs font-semibold">Cancel</button>
+              <button type="submit" className="rounded-md bg-[#006B5C] px-4 py-2 text-xs font-semibold text-white">Save Live Changes</button>
+            </div>
+          </div>
+        </form>
+      )}
 
       <div className="grid gap-6 lg:grid-cols-2">
         <form onSubmit={(e) => void savePlan(e)} className="grid gap-3 rounded-xl border border-border bg-card p-5 sm:grid-cols-2">
