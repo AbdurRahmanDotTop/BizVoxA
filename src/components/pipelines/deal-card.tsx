@@ -2,7 +2,8 @@
 
 import type { Deal, PipelineStage } from "@/types";
 import { Calendar, Check, X } from "lucide-react";
-import { formatCurrency } from "@/lib/currency";
+import { useGlobalConfig } from "@/components/bizvoxa/global-config-provider";
+import { formatMajorAmount } from "@/lib/currency/global";
 import { useLocale, useTranslations } from "next-intl";
 
 interface DealCardProps {
@@ -29,6 +30,7 @@ function initials(name?: string, fallback?: string) {
 export function DealCard({ deal, stage, onEdit, isOverlay }: DealCardProps) {
   const t = useTranslations("Pipelines.card");
   const locale = useLocale();
+  const { currencies, selectedCurrency } = useGlobalConfig();
   const contactLabel = deal.contact?.name || deal.contact?.phone || t("noContact");
   const assigneeLabel = deal.assignee?.full_name || null;
 
@@ -83,7 +85,7 @@ export function DealCard({ deal, stage, onEdit, isOverlay }: DealCardProps) {
 
       <div className="mt-2 flex items-center justify-between">
         <span className="text-sm font-bold text-primary">
-          {formatCurrency(deal.value, deal.currency)}
+          {formatMajorAmount(deal.value, deal.currency || selectedCurrency, currencies)}
         </span>
         {deal.expected_close_date && (
           <span className="flex items-center gap-1 text-[11px] text-muted-foreground">

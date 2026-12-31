@@ -4,7 +4,8 @@ import { useState, useEffect, useCallback } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { addContactTag, deleteContactTag } from '@/lib/contacts/tag-api';
 import { useAuth } from '@/hooks/use-auth';
-import { formatCurrency } from '@/lib/currency';
+import { useGlobalConfig } from '@/components/bizvoxa/global-config-provider';
+import { formatMajorAmount } from '@/lib/currency/global';
 import { toast } from 'sonner';
 import type { Contact, Tag, ContactTag, ContactNote, CustomField, ContactCustomValue, Deal, MessageTemplate } from '@/types';
 import {
@@ -38,7 +39,6 @@ import {
   Trash2,
   Save,
   X,
-  DollarSign,
   LayoutTemplate,
 } from 'lucide-react';
 import { useLocale, useTranslations } from 'next-intl';
@@ -63,7 +63,8 @@ export function ContactDetailView({
   const t = useTranslations('Contacts.detailView');
   const locale = useLocale();
   const supabase = createClient();
-  const { accountId, defaultCurrency } = useAuth();
+  const { accountId } = useAuth();
+  const { currencies, selectedCurrency } = useGlobalConfig();
 
   const [contact, setContact] = useState<Contact | null>(null);
   const [loading, setLoading] = useState(false);
@@ -720,11 +721,11 @@ export function ContactDetailView({
                           )}
                         </div>
                         <div className="mt-1.5 flex items-center justify-between text-xs text-muted-foreground">
-                          <span className="flex items-center gap-1">
-                            <DollarSign className="size-3" />
-                            {formatCurrency(
+                          <span className="flex items-center gap-1 font-mono font-semibold text-foreground">
+                            {formatMajorAmount(
                               deal.value ?? 0,
-                              deal.currency || defaultCurrency,
+                              deal.currency || selectedCurrency,
+                              currencies,
                             )}
                           </span>
                           {deal.status && deal.status !== 'open' && (

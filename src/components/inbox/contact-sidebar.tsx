@@ -3,6 +3,8 @@
 import { useState, useEffect, useCallback } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
+import { useGlobalConfig } from "@/components/bizvoxa/global-config-provider";
+import { formatMajorAmount } from "@/lib/currency/global";
 import { canSendMessages } from "@/lib/auth/roles";
 import { cn } from "@/lib/utils";
 import type { Contact, Deal, ContactNote, Tag } from "@/types";
@@ -13,7 +15,7 @@ import {
   Check,
   User,
   Tag as TagIcon,
-  DollarSign,
+  Wallet,
   StickyNote,
   Plus,
   X,
@@ -46,6 +48,7 @@ export function ContactSidebar({ contact }: ContactSidebarProps) {
   const tThread = useTranslations("Inbox.messageThread");
 
   const { accountId, accountRole } = useAuth();
+  const { currencies, selectedCurrency } = useGlobalConfig();
   const canManageContactTags = accountRole ? canSendMessages(accountRole) : false;
   const [copied, setCopied] = useState(false);
   const [deals, setDeals] = useState<Deal[]>([]);
@@ -314,7 +317,7 @@ export function ContactSidebar({ contact }: ContactSidebarProps) {
           {/* Active Deals */}
           <div>
             <div className="flex items-center gap-2 px-1 text-xs font-medium uppercase tracking-wider text-muted-foreground">
-              <DollarSign className="h-3 w-3" />
+              <Wallet className="h-3 w-3" aria-hidden="true" />
               {tSidebar("deals")}
             </div>
             <div className="mt-2 space-y-2">
@@ -330,9 +333,8 @@ export function ContactSidebar({ contact }: ContactSidebarProps) {
                       {deal.title}
                     </p>
                     <div className="mt-1 flex items-center justify-between text-xs text-muted-foreground">
-                      <span>
-                        {deal.currency ?? "$"}
-                        {deal.value.toLocaleString()}
+                      <span className="font-mono">
+                        {formatMajorAmount(deal.value, deal.currency || selectedCurrency, currencies)}
                       </span>
                       {deal.stage && (
                         <span

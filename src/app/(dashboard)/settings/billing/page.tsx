@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   ArrowUpRight,
@@ -19,6 +19,7 @@ import { useGlobalConfig } from '@/components/bizvoxa/global-config-provider';
 import { useFeatureEntitlements } from '@/components/bizvoxa/feature-upgrade-gate';
 import { PaymentMethodDetails } from '@/components/bizvoxa/payment-method-details';
 import { launchGatewayCheckout } from '@/components/bizvoxa/gateway-checkout-launcher';
+import { resolveNextHigherPlan } from '@/lib/billing/plan-hierarchy';
 import { GATEWAY_REGISTRY } from '@/lib/payments/registry';
 import {
   computePayableBreakdown,
@@ -31,6 +32,8 @@ interface PlanRow {
   code: string;
   name: string;
   description: string;
+  sort_order?: number | null;
+  is_active?: boolean;
   is_custom_quote: boolean;
   currency: string;
   monthly_price_minor: number | null;
@@ -44,6 +47,7 @@ interface BillingPayload {
     features: Record<string, { enabled: boolean; limitValue: number | null; source: string }>;
     eligiblePlansByFeature: Record<string, Array<{ id: string; code: string; name: string }>>;
   };
+  currentPlanSortOrder?: number | null;
   plans: PlanRow[];
   planPrices: Array<{ plan_id: string; currency_code: string; monthly_price_minor: number | null; annual_price_minor: number | null }>;
   paymentOptions: Array<{
@@ -102,6 +106,7 @@ export default function BillingSettingsPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [lastCheckedAt, setLastCheckedAt] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+  const lastResolvedPlanIdRef = useRef<string | null | undefined>(undefined);
 
   const load = useCallback(async (explicit = false) => {
     if (explicit) setRefreshing(true);
@@ -114,9 +119,12 @@ export default function BillingSettingsPage() {
       const b = (await res.json()) as BillingPayload;
       setData(b);
       if (b.paymentOptions[0] && !optionId) setOptionId(b.paymentOptions[0].id);
-      if (!targetPlanId) {
-        const firstOther = b.plans.find((p) => !p.is_custom_quote && p.id !== b.entitlements.currentPlan?.id);
-        if (firstOther) setTargetPlanId(firstOther.id);
+      const nextCurrentId = b.entitlements.currentPlan?.id ?? null;
+      const planChanged = lastResolvedPlanIdRef.current !== nextCurrentId;
+      if (planChanged || !targetPlanId) {
+        const hierarchy = resolveNextHigherPlan(b.plans, nextCurrentId, b.currentPlanSortOrder);
+        setTargetPlanId(hierarchy.nextPlan?.id ?? '');
+        lastResolvedPlanIdRef.current = nextCurrentId;
       }
       await refreshEntitlements();
       const timeStr = new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -145,8 +153,10 @@ export default function BillingSettingsPage() {
         const b = (await res.json()) as BillingPayload;
         setData(b);
         if (b.paymentOptions[0]) setOptionId(b.paymentOptions[0].id);
-        const firstOther = b.plans.find((p) => !p.is_custom_quote && p.id !== b.entitlements.currentPlan?.id);
-        if (firstOther) setTargetPlanId(firstOther.id);
+        const nextCurrentId = b.entitlements.currentPlan?.id ?? null;
+        const hierarchy = resolveNextHigherPlan(b.plans, nextCurrentId, b.currentPlanSortOrder);
+        setTargetPlanId(hierarchy.nextPlan?.id ?? '');
+        lastResolvedPlanIdRef.current = nextCurrentId;
       }
     }
     void init();
@@ -244,7 +254,12 @@ export default function BillingSettingsPage() {
   }
 
   const currentPlan = data?.entitlements.currentPlan;
-  const targetPlan = data?.plans.find((p) => p.id === targetPlanId);
+  const hierarchy = resolveNextHigherPlan(
+    data?.plans ?? [],
+    currentPlan?.id ?? null,
+    data?.currentPlanSortOrder ?? null
+  );
+  const targetPlan = hierarchy.eligiblePlans.find((p) => p.id === targetPlanId);
   const selectedOpt = data?.paymentOptions.find((o) => o.id === optionId);
   const isManual = selectedOpt ? GATEWAY_REGISTRY[selectedOpt.provider]?.isOffline : false;
   const explicitPrice = targetPlan
@@ -274,7 +289,7 @@ export default function BillingSettingsPage() {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {lastCheckedAt && <span className="text-[11px] text-muted-foreground">Last checked: {lastCheckedAt}</span>}
-          <CurrencySelector compact ariaLabel="Billing currency" />
+          <CurrencySelector compact persistAccount ariaLabel="Billing currency" />
           <Link
             href="/settings?tab=backup"
             className="inline-flex items-center gap-1 rounded-lg border border-border px-3 py-1.5 text-xs font-semibold text-foreground hover:bg-muted"
@@ -364,10 +379,23 @@ export default function BillingSettingsPage() {
         <div className="grid gap-4 sm:grid-cols-3">
           <label className="text-xs font-medium">
             Target Plan
-            <select value={targetPlanId} onChange={(e) => setTargetPlanId(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 text-sm">
-              {(data?.plans ?? []).filter((p) => !p.is_custom_quote).map((p) => (
+            <select
+              aria-label="Target Plan"
+              value={targetPlanId}
+              onChange={(e) => setTargetPlanId(e.target.value)}
+              className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
+            >
+              {hierarchy.isOnHighestPlan && (
+                <option value="">No higher plan available</option>
+              )}
+              {hierarchy.eligiblePlans.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.name}{p.id === currentPlan?.id ? ' (Current)' : ''}
+                  {p.name}
+                  {p.id === currentPlan?.id
+                    ? ' (Current)'
+                    : hierarchy.nextPlan?.id === p.id
+                      ? ' (Recommended Upgrade)'
+                      : ''}
                 </option>
               ))}
             </select>
@@ -381,9 +409,16 @@ export default function BillingSettingsPage() {
           </label>
           <div className="flex flex-col justify-end rounded-lg border border-border bg-background px-3 py-2">
             <span className="text-[11px] text-muted-foreground">Payable ({selectedCurrency})</span>
-            <span className="font-mono text-sm font-bold text-foreground">{formattedAmount}</span>
+            <span className="font-mono text-sm font-bold text-foreground">
+              {targetPlanId ? formattedAmount : '—'}
+            </span>
           </div>
         </div>
+        {hierarchy.isOnHighestPlan && !targetPlanId && (
+          <p className="rounded-lg border border-[#006B5C]/30 bg-[#E6F4EE]/60 px-3.5 py-2.5 text-xs font-medium text-[#00382E] dark:bg-[#009F88]/10 dark:text-[#A7F3D0]">
+            You are currently on <strong>{currentPlan?.name}</strong>, our highest self-serve plan — no higher plan available. For custom Enterprise terms, contact <strong>Support@BizVoxa.Top</strong> or choose another plan above.
+          </p>
+        )}
 
         {(data?.paymentOptions ?? []).length === 0 ? (
           <p className="rounded-lg bg-muted p-4 text-xs text-muted-foreground">
@@ -433,7 +468,7 @@ export default function BillingSettingsPage() {
 
             <button
               type="submit"
-              disabled={submitting || !targetPlanId || !payable}
+              disabled={submitting || !targetPlanId || !payable || targetPlanId === currentPlan?.id}
               className="inline-flex items-center gap-1.5 rounded-lg bg-[#006B5C] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#00584B] disabled:opacity-50"
             >
               <ShieldCheck className="h-4 w-4" aria-hidden="true" />

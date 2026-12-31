@@ -18,8 +18,8 @@ import type { Deal, PipelineStage } from "@/types";
 import { DealCard } from "./deal-card";
 import { Button } from "@/components/ui/button";
 import { Plus } from "lucide-react";
-import { useAuth } from "@/hooks/use-auth";
-import { formatCurrency } from "@/lib/currency";
+import { useGlobalConfig } from "@/components/bizvoxa/global-config-provider";
+import { formatMajorAmount, type GlobalCurrency } from "@/lib/currency/global";
 import { useTranslations } from "next-intl";
 
 interface PipelineBoardProps {
@@ -37,7 +37,7 @@ export function PipelineBoard({
   onAddDeal,
   onEditDeal,
 }: PipelineBoardProps) {
-  const { defaultCurrency } = useAuth();
+  const { currencies, selectedCurrency } = useGlobalConfig();
   const [activeDealId, setActiveDealId] = useState<string | null>(null);
 
   const sortedStages = useMemo(
@@ -116,7 +116,8 @@ export function PipelineBoard({
               stage={stage}
               deals={stageDeals}
               totalValue={totalValue}
-              currency={defaultCurrency}
+              currency={selectedCurrency}
+              currencies={currencies}
               onAddDeal={onAddDeal}
               onEditDeal={onEditDeal}
             />
@@ -191,6 +192,7 @@ function StageColumn({
   deals,
   totalValue,
   currency,
+  currencies,
   onAddDeal,
   onEditDeal,
 }: {
@@ -198,6 +200,7 @@ function StageColumn({
   deals: Deal[];
   totalValue: number;
   currency: string;
+  currencies: GlobalCurrency[];
   onAddDeal: (stageId: string) => void;
   onEditDeal: (deal: Deal) => void;
 }) {
@@ -225,8 +228,8 @@ function StageColumn({
           {deals.length}
         </span>
       </div>
-      <p className="text-xs text-muted-foreground">
-        {formatCurrency(totalValue, currency)}
+      <p className="text-xs text-muted-foreground font-mono">
+        {formatMajorAmount(totalValue, currency, currencies)}
       </p>
 
       <div

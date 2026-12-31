@@ -18,6 +18,8 @@ import {
   getCurrentAccount,
   toErrorResponse,
 } from "@/lib/auth/account";
+import { createServiceClient } from "@/lib/supabase/service";
+import { CURRENCY_COOKIE_NAME } from "@/lib/currency/global";
 import {
   checkRateLimit,
   rateLimitResponse,
@@ -56,27 +58,66 @@ export async function PATCH(request: Request) {
     if (!limit.success) return rateLimitResponse(limit);
 
     const body = (await request.json().catch(() => null)) as
-      | { name?: unknown }
+      | { name?: unknown; defaultCurrency?: unknown }
       | null;
-    const rawName = body?.name;
+    const updates: { name?: string; default_currency?: string } = {};
 
-    if (typeof rawName !== "string") {
-      return NextResponse.json(
-        { error: t('account.nameMustBeString') },
-        { status: 400 },
-      );
+    if (body && "name" in body && body.name !== undefined) {
+      if (typeof body.name !== "string") {
+        return NextResponse.json(
+          { error: t('account.nameMustBeString') },
+          { status: 400 },
+        );
+      }
+      const name = body.name.trim();
+      if (name.length === 0) {
+        return NextResponse.json(
+          { error: t('account.nameEmpty') },
+          { status: 400 },
+        );
+      }
+      if (name.length > MAX_NAME_LEN) {
+        return NextResponse.json(
+          { error: t('account.nameTooLong', { max: MAX_NAME_LEN }) },
+          { status: 400 },
+        );
+      }
+      updates.name = name;
     }
 
-    const name = rawName.trim();
-    if (name.length === 0) {
-      return NextResponse.json(
-        { error: t('account.nameEmpty') },
-        { status: 400 },
-      );
+    if (body && "defaultCurrency" in body && body.defaultCurrency !== undefined) {
+      if (typeof body.defaultCurrency !== "string") {
+        return NextResponse.json(
+          { error: "defaultCurrency must be a 3-letter ISO currency code." },
+          { status: 400 },
+        );
+      }
+      const code = body.defaultCurrency.trim().toUpperCase();
+      if (!/^[A-Z]{3}$/.test(code)) {
+        return NextResponse.json(
+          { error: "Currency code must be 3 uppercase letters (e.g. INR, USD)." },
+          { status: 400 },
+        );
+      }
+      // Single source of truth: verify currency is active in Super Admin `public.currencies`
+      const admin = createServiceClient();
+      const { data: curRow } = await admin
+        .from("currencies")
+        .select("code, is_active")
+        .eq("code", code)
+        .maybeSingle();
+      if (!curRow || !curRow.is_active) {
+        return NextResponse.json(
+          { error: `Currency "${code}" is not active in Super Admin settings.` },
+          { status: 400 },
+        );
+      }
+      updates.default_currency = curRow.code;
     }
-    if (name.length > MAX_NAME_LEN) {
+
+    if (Object.keys(updates).length === 0) {
       return NextResponse.json(
-        { error: t('account.nameTooLong', { max: MAX_NAME_LEN }) },
+        { error: "Provide name or defaultCurrency to update." },
         { status: 400 },
       );
     }
@@ -86,9 +127,9 @@ export async function PATCH(request: Request) {
     // guaranteed the caller is admin+.
     const { data, error } = await ctx.supabase
       .from("accounts")
-      .update({ name })
+      .update(updates)
       .eq("id", ctx.accountId)
-      .select("id, name")
+      .select("id, name, default_currency")
       .single();
 
     if (error) {
@@ -99,7 +140,16 @@ export async function PATCH(request: Request) {
       );
     }
 
-    return NextResponse.json({ account: data });
+    const res = NextResponse.json({ account: data });
+    if (updates.default_currency) {
+      res.cookies.set(CURRENCY_COOKIE_NAME, updates.default_currency, {
+        path: "/",
+        maxAge: 31536000,
+        sameSite: "lax",
+        httpOnly: false,
+      });
+    }
+    return res;
   } catch (err) {
     return toErrorResponse(err);
   }

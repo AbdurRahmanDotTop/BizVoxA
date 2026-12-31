@@ -3,7 +3,6 @@
 import { useMemo } from "react";
 import type { Deal, PipelineStage } from "@/types";
 import {
-  DollarSign,
   TrendingUp,
   Target,
   BarChart3,
@@ -17,8 +16,8 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { useAuth } from "@/hooks/use-auth";
-import { formatCurrency } from "@/lib/currency";
+import { useGlobalConfig } from "@/components/bizvoxa/global-config-provider";
+import { formatMajorAmount, getCurrencySymbol } from "@/lib/currency/global";
 import { useTranslations } from "next-intl";
 
 interface PipelineAnalyticsProps {
@@ -48,7 +47,8 @@ function computeStageProbability(
 
 export function PipelineAnalytics({ stages, deals }: PipelineAnalyticsProps) {
   const t = useTranslations("Pipelines.analytics");
-  const { defaultCurrency } = useAuth();
+  const { currencies, selectedCurrency } = useGlobalConfig();
+  const currencySymbol = getCurrencySymbol(selectedCurrency, currencies);
   const sortedStages = useMemo(
     () => [...stages].sort((a, b) => a.position - b.position),
     [stages],
@@ -104,23 +104,27 @@ export function PipelineAnalytics({ stages, deals }: PipelineAnalyticsProps) {
           t={t}
         />
         <Metric
-          icon={<DollarSign className="h-4 w-4 text-primary" />}
+          icon={
+            <span aria-hidden="true" className="font-mono text-sm font-bold leading-none text-primary">
+              {currencySymbol}
+            </span>
+          }
           label={t("pipelineValue")}
-          value={formatCurrency(stats.totalValue, defaultCurrency)}
+          value={formatMajorAmount(stats.totalValue, selectedCurrency, currencies)}
           tooltip={t("pipelineValueTooltip")}
           t={t}
         />
         <Metric
           icon={<Target className="h-4 w-4 text-blue-400" />}
           label={t("avgDealSize")}
-          value={formatCurrency(stats.avgValue, defaultCurrency)}
+          value={formatMajorAmount(stats.avgValue, selectedCurrency, currencies)}
           tooltip={t("avgDealSizeTooltip")}
           t={t}
         />
         <Metric
           icon={<TrendingUp className="h-4 w-4 text-purple-400" />}
           label={t("weightedValue")}
-          value={formatCurrency(stats.weightedValue, defaultCurrency)}
+          value={formatMajorAmount(stats.weightedValue, selectedCurrency, currencies)}
           tooltip={t("weightedValueTooltip")}
           t={t}
         />

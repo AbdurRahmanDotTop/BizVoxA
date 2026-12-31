@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   FALLBACK_CURRENCIES,
+  formatMajorAmount,
   formatMinorAmount,
   fromMinorUnits,
+  getCurrencySymbol,
   resolveActiveCurrency,
   toMinorUnits,
 } from './global';
@@ -28,6 +30,26 @@ describe('Global Multi-Currency & Branding Config', () => {
     expect(fromMinorUnits(1999, 'USD', FALLBACK_CURRENCIES)).toBe(19.99);
     expect(toMinorUnits('1500', 'JPY', FALLBACK_CURRENCIES)).toBe(1500);
     expect(fromMinorUnits(1500, 'JPY', FALLBACK_CURRENCIES)).toBe(1500);
+  });
+
+  it('resolves symbols and formats major deal amounts dynamically without hardcoded $', () => {
+    expect(getCurrencySymbol('INR', FALLBACK_CURRENCIES)).toBe('₹');
+    expect(getCurrencySymbol('USD', FALLBACK_CURRENCIES)).toBe('$');
+    expect(getCurrencySymbol('EUR', FALLBACK_CURRENCIES)).toBe('€');
+    expect(getCurrencySymbol('GBP', FALLBACK_CURRENCIES)).toBe('£');
+    expect(getCurrencySymbol('AED', FALLBACK_CURRENCIES)).toBe('د.إ');
+
+    const inr = formatMajorAmount(12500, 'INR', FALLBACK_CURRENCIES);
+    expect(inr).toContain('₹');
+    expect(inr).toContain('12,500');
+
+    const usd = formatMajorAmount(12500, 'USD', FALLBACK_CURRENCIES);
+    expect(usd).toContain('$');
+    expect(usd).toContain('12,500');
+
+    const bad = formatMajorAmount(500, 'ZZZ', FALLBACK_CURRENCIES);
+    expect(bad).toContain('ZZZ');
+    expect(bad).toContain('500');
   });
 
   it('rejects inactive currencies and falls back to Super Admin default', () => {

@@ -2,7 +2,8 @@
 
 import { useFormatter, useTranslations } from 'next-intl'
 
-import { formatCurrency } from '@/lib/currency'
+import { useGlobalConfig } from '@/components/bizvoxa/global-config-provider'
+import { formatMajorAmount } from '@/lib/currency/global'
 import {
   compare,
   ratio,
@@ -21,6 +22,7 @@ export function KpiRow({
   currency: string
 }) {
   const t = useTranslations('Dashboard.overview.kpi')
+  const { currencies } = useGlobalConfig()
   const format = useFormatter()
   const formatDuration = useFormatDuration()
 
@@ -70,7 +72,7 @@ export function KpiRow({
         title={t('dealsWon')}
         info={t('dealsWonInfo')}
         value={format.number(kpis.dealsWon)}
-        unit={formatCurrency(kpis.dealsWonValue, currency)}
+        unit={formatMajorAmount(kpis.dealsWonValue, currency, currencies)}
         change={compare(kpis.dealsWon, kpis.dealsWonPrevious)}
         comparisonLabel={comparisonLabel}
         footer={<Sparkline values={seriesValues(volume.series, 'dealsWon')} />}

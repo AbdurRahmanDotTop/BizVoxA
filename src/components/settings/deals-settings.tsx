@@ -4,9 +4,9 @@ import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Coins, Loader2 } from "lucide-react";
 
-import { createClient } from "@/lib/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
-import { CURRENCIES } from "@/lib/currency";
+import { useGlobalConfig } from "@/components/bizvoxa/global-config-provider";
+import { formatMajorAmount } from "@/lib/currency/global";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import {
@@ -24,49 +24,52 @@ import { SettingsPanelHead } from "./settings-panel-head";
  *
  * One currency per account (issue #218): the chosen code seeds new
  * deals and formats every aggregated total. Existing deals keep their
- * own saved currency. Writes go straight to `accounts.default_currency`;
- * the `accounts_update` RLS policy (017) already restricts that to
- * admins+, so non-admins see a disabled, read-only control.
+ * own saved currency. Writes go through `PATCH /api/account` (validated
+ * strictly against active Super Admin currencies in `public.currencies`)
+ * and immediately update the global currency context & cookie.
  */
 export function DealsSettings() {
-  const supabase = createClient();
   const {
     accountId,
-    defaultCurrency,
     canEditSettings,
     profileLoading,
     refreshProfile,
   } = useAuth();
+  const { currencies, selectedCurrency, setSelectedCurrency } = useGlobalConfig();
+  const activeCurrencies = currencies.filter((c) => c.isActive);
 
-  const [selected, setSelected] = useState(defaultCurrency);
+  const [selected, setSelected] = useState(selectedCurrency);
   const [saving, setSaving] = useState(false);
   const t = useTranslations("Settings.deals");
 
-  // Keep the select in sync once the profile (and its account default)
-  // resolves, and after a save round-trips through refreshProfile.
   useEffect(() => {
-    setSelected(defaultCurrency);
-  }, [defaultCurrency]);
+    setSelected(selectedCurrency);
+  }, [selectedCurrency]);
 
-  const dirty = selected !== defaultCurrency;
+  const dirty = selected !== selectedCurrency;
 
   async function handleSave() {
     if (!accountId || !dirty) return;
     setSaving(true);
-    const { error } = await supabase
-      .from("accounts")
-      .update({ default_currency: selected })
-      .eq("id", accountId);
-    if (error) {
+    try {
+      const res = await fetch("/api/account", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ defaultCurrency: selected }),
+      });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        toast.error(body.error ?? t("saveFailed"));
+        return;
+      }
+      setSelectedCurrency(selected);
+      await refreshProfile();
+      toast.success(t("saveSuccess"));
+    } catch {
       toast.error(t("saveFailed"));
+    } finally {
       setSaving(false);
-      return;
     }
-    // Pull the new value back into the auth context so the deal form
-    // and every total pick it up without a full reload.
-    await refreshProfile();
-    setSaving(false);
-    toast.success(t("saveSuccess"));
   }
 
   return (
@@ -89,17 +92,21 @@ export function DealsSettings() {
           <div className="grid gap-2 sm:max-w-xs">
             <Label className="text-muted-foreground">{t("currencyLabel")}</Label>
             <select
+              aria-label={t("currencyLabel")}
               value={selected}
               onChange={(e) => setSelected(e.target.value)}
               disabled={!canEditSettings || profileLoading}
               className="h-9 w-full rounded-lg border border-border bg-muted px-2.5 text-sm text-foreground outline-none focus:border-primary focus:ring-1 focus:ring-primary disabled:cursor-not-allowed disabled:opacity-60"
             >
-              {CURRENCIES.map((c) => (
+              {activeCurrencies.map((c) => (
                 <option key={c.code} value={c.code}>
-                  {c.code} — {c.label}
+                  {c.code} · {c.symbol} — {c.name}
                 </option>
               ))}
             </select>
+            <p className="font-mono text-xs text-muted-foreground">
+              Preview: <span className="font-semibold text-foreground">{formatMajorAmount(12500, selected, currencies)}</span>
+            </p>
             {!canEditSettings && (
               <p className="text-xs text-muted-foreground">
                 {t("adminOnlyHint")}

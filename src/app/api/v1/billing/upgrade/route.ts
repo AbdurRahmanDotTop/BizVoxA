@@ -104,8 +104,17 @@ export async function GET() {
       })
     );
 
+    const currentPlanId = matrix.currentPlan?.id ?? null;
+    let currentPlanSortOrder: number | null =
+      (plansRes.data ?? []).find((p) => p.id === currentPlanId)?.sort_order ?? null;
+    if (currentPlanId && currentPlanSortOrder === null) {
+      const { data: cpRow } = await admin.from('plans').select('sort_order').eq('id', currentPlanId).maybeSingle();
+      currentPlanSortOrder = typeof cpRow?.sort_order === 'number' ? cpRow.sort_order : null;
+    }
+
     return NextResponse.json({
       entitlements: matrix,
+      currentPlanSortOrder,
       plans: plansRes.data ?? [],
       planPrices: pricesRes.data ?? [],
       paymentOptions,

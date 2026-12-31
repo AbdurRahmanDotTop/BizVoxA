@@ -65,6 +65,71 @@ export function findCurrency(code: string | null | undefined, currencies: readon
   return currencies.find((c) => c.code === upper);
 }
 
+/** Single source of truth for displaying a currency symbol (e.g. `₹`, `$`, `€`, `£`). */
+export function getCurrencySymbol(
+  code: string | null | undefined,
+  currencies: readonly GlobalCurrency[] = FALLBACK_CURRENCIES
+): string {
+  const upper = (code || '').trim().toUpperCase();
+  if (!upper) return currencies.find((c) => c.isDefault)?.symbol ?? '₹';
+  const meta = findCurrency(upper, currencies);
+  if (meta?.symbol) return meta.symbol;
+  try {
+    const part = new Intl.NumberFormat('en-US', {
+      style: 'currency',
+      currency: upper,
+      currencyDisplay: 'narrowSymbol',
+    })
+      .formatToParts(0)
+      .find((p) => p.type === 'currency')?.value;
+    if (part) return part;
+  } catch {
+    // Unknown / non-ISO code — fall back cleanly to upper code
+  }
+  return upper;
+}
+
+/**
+ * Formats a major-unit monetary value (e.g. CRM deal values, KPI totals) using the
+ * centralized Super Admin currency symbol, locale, and precision. Never throws on legacy codes.
+ */
+export function formatMajorAmount(
+  majorValue: number,
+  currencyCode: string | null | undefined,
+  currencies: readonly GlobalCurrency[] = FALLBACK_CURRENCIES,
+  options?: { maximumFractionDigits?: number; minimumFractionDigits?: number; showCode?: boolean }
+): string {
+  const fallback = currencies.find((c) => c.isDefault)?.code ?? 'INR';
+  const code = (currencyCode || fallback).trim().toUpperCase();
+  const meta = findCurrency(code, currencies);
+  const amount = Number(majorValue);
+  const safeAmount = Number.isFinite(amount) ? amount : 0;
+  const locale = meta?.formatLocale || 'en-IN';
+  const maxFrac = options?.maximumFractionDigits ?? 0;
+  const minFrac = options?.minimumFractionDigits ?? 0;
+
+  let formatted: string;
+  try {
+    formatted = new Intl.NumberFormat(locale, {
+      style: 'currency',
+      currency: code,
+      minimumFractionDigits: minFrac,
+      maximumFractionDigits: maxFrac,
+    }).format(safeAmount);
+  } catch {
+    const sym = getCurrencySymbol(code, currencies);
+    formatted = `${sym} ${new Intl.NumberFormat(locale, {
+      minimumFractionDigits: minFrac,
+      maximumFractionDigits: maxFrac,
+    }).format(safeAmount)}`;
+  }
+
+  if (options?.showCode && !formatted.toUpperCase().includes(code)) {
+    return `${formatted} ${code}`;
+  }
+  return formatted;
+}
+
 /**
  * Resolves a requested currency strictly against ACTIVE currencies; if missing
  * or inactive, falls back safely to the Super Admin's configured default currency.

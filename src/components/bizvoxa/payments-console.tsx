@@ -29,7 +29,7 @@ import {
   buildPayGlocalPublicConfig,
   type PayGlocalFormState,
 } from '@/components/bizvoxa/payglocal-config-section';
-import { toMinorUnits } from '@/lib/currency/global';
+import { getCurrencySymbol, toMinorUnits } from '@/lib/currency/global';
 import { computePayableBreakdown, formatGatewayOptionLabel } from '@/lib/payments/payable-summary';
 import { ALL_PAYMENT_PROVIDERS, GATEWAY_REGISTRY } from '@/lib/payments/registry';
 import type { PaymentProvider } from '@/lib/payments/adapter';
@@ -545,7 +545,7 @@ export function PaymentsConsole() {
               <input required minLength={2} value={customerName} onChange={(e) => setCustomerName(e.target.value)} placeholder="e.g. Priya Sharma" className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 text-sm" />
             </label>
             <label className="text-xs font-medium text-foreground">
-              Amount (major units)
+              Amount ({getCurrencySymbol(currency, currencies)} · {currency})
               <input type="number" min={1} step="0.01" value={amountInr} onChange={(e) => setAmountInr(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 text-sm" />
             </label>
             <label className="text-xs font-medium text-foreground">
