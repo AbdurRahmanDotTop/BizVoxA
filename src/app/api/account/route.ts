@@ -142,10 +142,14 @@ export async function PATCH(request: Request) {
 
     const res = NextResponse.json({ account: data });
     if (updates.default_currency) {
+      const isHttps =
+        request.url.startsWith("https://") ||
+        request.headers.get("x-forwarded-proto") === "https";
       res.cookies.set(CURRENCY_COOKIE_NAME, updates.default_currency, {
         path: "/",
         maxAge: 31536000,
         sameSite: "lax",
+        secure: isHttps,
         httpOnly: false,
       });
     }

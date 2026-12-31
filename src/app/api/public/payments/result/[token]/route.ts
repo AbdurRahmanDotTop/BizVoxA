@@ -4,6 +4,7 @@ import { createServiceClient } from '@/lib/supabase/service';
 import { verifyGatewayTransactionStatus, type DecryptedConnectionRow } from '@/lib/payments/checkout-engine';
 import { activateTenantAfterVerifiedPayment } from '@/lib/activation/gate';
 import { reconcileVerifiedPayment } from '@/lib/payments/adapter';
+import { checkRateLimit, getClientIp, rateLimitResponse } from '@/lib/rate-limit';
 
 /**
  * Public Payment Status Verification Endpoint (scoped strictly by SHA-256 hash of `token`).
@@ -11,9 +12,14 @@ import { reconcileVerifiedPayment } from '@/lib/payments/adapter';
  * NEVER trusts URL query parameters or browser state alone!
  */
 export async function GET(
-  _request: NextRequest,
+  request: NextRequest,
   context: { params: Promise<{ token: string }> }
 ) {
+  const ip = getClientIp(request);
+  const rl = checkRateLimit(`pay-result:${ip}`, { limit: 30, windowMs: 60_000 });
+  if (!rl.success) {
+    return rateLimitResponse(rl);
+  }
   const { token } = await context.params;
   if (!token || token.length < 16) {
     return NextResponse.json({ error: 'Invalid payment reference token.' }, { status: 400 });

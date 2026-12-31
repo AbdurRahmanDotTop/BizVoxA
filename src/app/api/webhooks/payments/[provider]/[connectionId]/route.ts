@@ -47,22 +47,26 @@ export async function POST(
         .eq('provider', provider)
         .maybeSingle();
 
-      if (conn?.is_active) {
-        tenantId = conn.tenant_id;
-        tenantPublicConfig = (conn.public_config ?? {}) as Record<string, unknown>;
-        if (conn.webhook_secret_enc) {
-          webhookSecret = decrypt(conn.webhook_secret_enc);
-        }
+      if (!conn || !conn.is_active) {
+        emitLog('warn', 'payment_webhook_connection_inactive_or_missing', {
+          meta: { provider, connectionId },
+        });
+        return NextResponse.json({ error: 'Payment webhook connection not found or inactive' }, { status: 404 });
+      }
+
+      tenantId = conn.tenant_id;
+      tenantPublicConfig = (conn.public_config ?? {}) as Record<string, unknown>;
+      if (conn.webhook_secret_enc) {
+        webhookSecret = decrypt(conn.webhook_secret_enc);
       }
     } catch (err) {
       emitLog('warn', 'payment_webhook_connection_lookup_failed', {
         error_code: err instanceof Error ? err.message : 'lookup_error',
         meta: { provider, connectionId },
       });
+      return NextResponse.json({ error: 'Could not verify webhook connection' }, { status: 503 });
     }
-  }
-
-  if (!webhookSecret) {
+  } else if (!webhookSecret) {
     const envKey = `PAYMENT_WEBHOOK_SECRET_${provider.toUpperCase()}`;
     webhookSecret = process.env[envKey];
   }

@@ -14,6 +14,7 @@ import { loadBookingAvailabilityContext } from '@/lib/booking/server-load';
 import { syncBookingContact } from '@/lib/booking/contact-sync';
 import { syncBookingToGoogleCalendar } from '@/lib/booking/google-calendar';
 import { sendBookingNotifications } from '@/lib/booking/notifications';
+import { checkRateLimit, getClientIp, rateLimitResponse } from '@/lib/rate-limit';
 
 const PublicBookSchema = z.object({
   serviceId: z.string().uuid(),
@@ -152,6 +153,11 @@ export async function POST(
     return NextResponse.json({ error: 'Booking engine unavailable' }, { status: 503 });
   }
   const { slug } = await context.params;
+  const ip = getClientIp(request);
+  const rl = checkRateLimit(`public-book:${ip}:${slug}`, { limit: 10, windowMs: 60_000 });
+  if (!rl.success) {
+    return rateLimitResponse(rl);
+  }
   const parsed = PublicBookSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) {
     return NextResponse.json(

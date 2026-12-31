@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
 import { parsePhoneNumberFromString } from 'libphonenumber-js';
-import { checkRateLimit } from '@/lib/rate-limit';
+import { checkRateLimit, getClientIp } from '@/lib/rate-limit';
 import { emitLog } from '@/lib/observability/redact-logger';
 import { createServiceClient } from '@/lib/supabase/service';
 
@@ -23,10 +23,7 @@ const BookDemoSchema = z.object({
 });
 
 export async function POST(request: NextRequest) {
-  const ip =
-    request.headers.get('cf-connecting-ip') ??
-    request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ??
-    'unknown';
+  const ip = getClientIp(request);
   const rl = checkRateLimit(`public-demo:${ip}`, { limit: 5, windowMs: 60_000 });
   if (!rl.success) {
     return NextResponse.json(

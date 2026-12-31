@@ -96,7 +96,10 @@ export function verifyGoogleOAuthState(stateParam: string, cookieNonce?: string 
     const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as GoogleOAuthState;
     if (!parsed.tenantId || !parsed.userId || !parsed.nonce || !Number.isFinite(parsed.exp)) return null;
     if (Date.now() > parsed.exp) return null;
-    if (cookieNonce && cookieNonce !== parsed.nonce) return null;
+    if (!cookieNonce) return null;
+    const cnA = Buffer.from(cookieNonce, 'utf8');
+    const cnB = Buffer.from(parsed.nonce, 'utf8');
+    if (cnA.length !== cnB.length || !crypto.timingSafeEqual(cnA, cnB)) return null;
     return parsed;
   } catch {
     return null;

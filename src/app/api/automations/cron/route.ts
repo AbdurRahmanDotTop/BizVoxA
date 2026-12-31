@@ -43,7 +43,10 @@ export async function GET(request: Request) {
 
   const { data: due, error } = await loadDueExecutions(new Date().toISOString())
 
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 })
+  if (error) {
+    console.error('[automations-cron] load due executions failed:', error.message)
+    return NextResponse.json({ error: 'Could not load pending executions.' }, { status: 500 })
+  }
   if (!due || due.length === 0) return NextResponse.json({ processed: 0, expired, requeued })
 
   let processed = 0

@@ -318,7 +318,8 @@ export async function DELETE(
 
     const { error: delErr } = await admin.auth.admin.deleteUser(id);
     if (delErr) {
-      return NextResponse.json({ error: `Could not delete auth user: ${delErr.message}` }, { status: 500 });
+      console.error('[DELETE /api/admin/users/:id] auth delete failed:', delErr.message);
+      return NextResponse.json({ error: 'Could not delete auth user.' }, { status: 500 });
     }
 
     await admin.from('audit_logs').insert({

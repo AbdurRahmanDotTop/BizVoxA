@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { createClient } from '@/lib/supabase/server';
 import { createServiceClient } from '@/lib/supabase/service';
 import { sendLifecycleEmail } from '@/lib/email/templates';
+import { checkRateLimit, getClientIp, rateLimitResponse } from '@/lib/rate-limit';
 
 const RegisterTenantSchema = z.object({
   planId: z.string().uuid('Please choose a valid subscription plan first.'),
@@ -12,9 +13,36 @@ const RegisterTenantSchema = z.object({
   companyName: z.string().trim().min(2, 'Company name is required (min 2 chars).').max(160),
   fullName: z.string().trim().min(2, 'Full name is required.').max(120),
   email: z.string().trim().email('Enter a valid email address.'),
-  password: z.string().min(6, 'Password must be at least 6 characters.').max(128),
+  password: z.string().min(8, 'Password must be at least 8 characters.').max(128),
   consentAccepted: z.boolean().refine((v) => v === true, 'You must accept the Privacy Policy and Terms.'),
 });
+
+function resolveSafeOrigin(request: NextRequest): string {
+  const configured = process.env.NEXT_PUBLIC_SITE_URL?.trim();
+  if (configured && /^https?:\/\//i.test(configured)) {
+    return configured.replace(/\/+$/, '');
+  }
+  const reqOrigin = request.nextUrl.origin.replace(/\/+$/, '');
+  const headerOrigin = request.headers.get('origin')?.trim();
+  if (!headerOrigin) return reqOrigin;
+  try {
+    const parsedOrigin = new URL(headerOrigin);
+    if (parsedOrigin.protocol !== 'https:' && parsedOrigin.protocol !== 'http:') return reqOrigin;
+    const allowedHosts = (process.env.ALLOWED_INVITE_HOSTS ?? '')
+      .split(',')
+      .map((h) => h.trim().toLowerCase())
+      .filter(Boolean);
+    if (
+      parsedOrigin.origin === reqOrigin ||
+      allowedHosts.includes(parsedOrigin.hostname.toLowerCase())
+    ) {
+      return parsedOrigin.origin;
+    }
+  } catch {
+    // ignore malformed Origin header
+  }
+  return reqOrigin;
+}
 
 function toSlug(companyName: string): string {
   const base = companyName
@@ -41,6 +69,12 @@ function toSlug(companyName: string): string {
  *   verification ALWAYS works.
  */
 export async function POST(request: NextRequest) {
+  const ip = getClientIp(request);
+  const rl = checkRateLimit(`register-tenant:${ip}`, { limit: 5, windowMs: 60_000 });
+  if (!rl.success) {
+    return rateLimitResponse(rl);
+  }
+
   const parsed = RegisterTenantSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) {
     return NextResponse.json(
@@ -66,11 +100,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const origin = (
-    request.headers.get('origin') ||
-    process.env.NEXT_PUBLIC_SITE_URL ||
-    'http://127.0.0.1:3000'
-  ).replace(/\/+$/, '');
+  const origin = resolveSafeOrigin(request);
   const redirectTo = `${origin}/auth/callback?next=${encodeURIComponent('/onboarding/activate')}`;
 
   const useBrevo = Boolean(process.env.BREVO_API_KEY);

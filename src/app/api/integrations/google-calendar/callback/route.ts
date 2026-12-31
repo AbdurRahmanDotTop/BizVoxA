@@ -17,7 +17,13 @@ export async function GET(request: NextRequest) {
 
   const clearAndRedirect = (qs: string) => {
     const res = NextResponse.redirect(`${origin}/bookings?${qs}`, { status: 302 });
-    res.cookies.set('bvx_gcal_nonce', '', { httpOnly: true, path: '/', maxAge: 0 });
+    res.cookies.set('bvx_gcal_nonce', '', {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: origin.startsWith('https://'),
+      path: '/',
+      maxAge: 0,
+    });
     return res;
   };
 
