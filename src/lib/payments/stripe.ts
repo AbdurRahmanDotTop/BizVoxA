@@ -4,7 +4,10 @@
  * Security & Compliance Notes:
  * - Verifies `Stripe-Signature` header (`t=...,v1=...`) using timing-safe HMAC-SHA256
  *   over `${timestamp}.${rawBody}` with replay-window enforcement (default 300s).
- * - Enforces key-prefix hygiene (`sk_test_` in sandbox, `sk_live_` in live).
+ * - Enforces key-prefix hygiene (`pk_test_` / `sk_test_` / `rk_test_` in sandbox,
+ *   `pk_live_` / `sk_live_` / `rk_live_` in live).
+ * - Captures Stripe's structured API error payload (`type`, `code`, `param`, `message`)
+ *   without ever exposing secret keys or tokens.
  * - India eligibility note: Stripe India availability is invite/export-restricted
  *   and merchants must pass Stripe KYC & RBI cross-border compliance directly.
  */
@@ -16,6 +19,31 @@ export interface StripeCredentials {
   secretKey: string;
   webhookSecret: string;
   environment: 'sandbox' | 'live';
+}
+
+export class StripeApiError extends Error {
+  constructor(
+    public readonly httpStatus: number,
+    message: string,
+    public readonly stripeType?: string,
+    public readonly stripeCode?: string,
+    public readonly stripeParam?: string
+  ) {
+    super(message);
+    this.name = 'StripeApiError';
+  }
+}
+
+export interface StripeAccountHealth {
+  country: string;
+  defaultCurrency: string;
+  chargesEnabled: boolean;
+  payoutsEnabled: boolean;
+  detailsSubmitted: boolean;
+  cardPaymentsStatus: string | null;
+  transfersStatus: string | null;
+  disabledReason: string | null;
+  currentlyDueCount: number;
 }
 
 export function verifyStripeWebhookSignature(
@@ -52,6 +80,34 @@ export function validateStripeKeyPrefix(secretKey: string, environment: 'sandbox
   return secretKey.startsWith('sk_live_') || secretKey.startsWith('rk_live_');
 }
 
+export function validateStripePublishableKeyPrefix(publishableKey: string, environment: 'sandbox' | 'live'): boolean {
+  if (environment === 'sandbox') return publishableKey.startsWith('pk_test_');
+  return publishableKey.startsWith('pk_live_');
+}
+
+async function parseStripeError(res: Response, action: string): Promise<StripeApiError> {
+  const raw = await res.text().catch(() => '');
+  let msg = '';
+  let stripeType: string | undefined;
+  let stripeCode: string | undefined;
+  let stripeParam: string | undefined;
+  try {
+    const parsed = JSON.parse(raw) as {
+      error?: { message?: string; type?: string; code?: string; param?: string };
+    };
+    msg = parsed.error?.message ?? '';
+    stripeType = parsed.error?.type;
+    stripeCode = parsed.error?.code;
+    stripeParam = parsed.error?.param;
+  } catch {
+    msg = raw.slice(0, 200);
+  }
+  const summary = msg
+    ? `Stripe ${action} failed (HTTP ${res.status}): ${msg}`
+    : `Stripe ${action} failed with HTTP ${res.status}`;
+  return new StripeApiError(res.status, summary, stripeType, stripeCode, stripeParam);
+}
+
 export class StripeAdapter implements PaymentProviderAdapter {
   readonly provider = 'stripe' as const;
   readonly capabilities = {
@@ -73,6 +129,34 @@ export class StripeAdapter implements PaymentProviderAdapter {
     return verifyStripeWebhookSignature(rawBody, signature, webhookSecret);
   }
 
+  /** Queries Stripe `/v1/account` for live activation, capability & charge readiness. */
+  async fetchAccountHealth(): Promise<StripeAccountHealth> {
+    const res = await this.fetchImpl(`${this.baseUrl}/account`, {
+      headers: { authorization: `Bearer ${this.creds.secretKey}` },
+    });
+    if (!res.ok) throw await parseStripeError(res, 'fetchAccountHealth');
+    const data = (await res.json()) as {
+      country?: string;
+      default_currency?: string;
+      charges_enabled?: boolean;
+      payouts_enabled?: boolean;
+      details_submitted?: boolean;
+      capabilities?: Record<string, string>;
+      requirements?: { disabled_reason?: string | null; currently_due?: string[] };
+    };
+    return {
+      country: (data.country ?? '').toUpperCase(),
+      defaultCurrency: (data.default_currency ?? 'USD').toUpperCase(),
+      chargesEnabled: Boolean(data.charges_enabled),
+      payoutsEnabled: Boolean(data.payouts_enabled),
+      detailsSubmitted: Boolean(data.details_submitted),
+      cardPaymentsStatus: data.capabilities?.card_payments ?? null,
+      transfersStatus: data.capabilities?.transfers ?? null,
+      disabledReason: data.requirements?.disabled_reason ?? null,
+      currentlyDueCount: data.requirements?.currently_due?.length ?? 0,
+    };
+  }
+
   async createCheckoutSession(input: {
     amountMinor: number;
     currency: string;
@@ -81,6 +165,7 @@ export class StripeAdapter implements PaymentProviderAdapter {
     successUrl: string;
     cancelUrl: string;
     customerEmail?: string;
+    metadata?: Record<string, string>;
     idempotencyKey: string;
   }): Promise<{ sessionId: string; url: string; status: string }> {
     const body = new URLSearchParams({
@@ -92,8 +177,14 @@ export class StripeAdapter implements PaymentProviderAdapter {
       client_reference_id: input.referenceId,
       success_url: input.successUrl,
       cancel_url: input.cancelUrl,
+      'metadata[reference_id]': input.referenceId,
       ...(input.customerEmail ? { customer_email: input.customerEmail } : {}),
     });
+    if (input.metadata) {
+      for (const [k, v] of Object.entries(input.metadata)) {
+        if (k && v) body.set(`metadata[${k.slice(0, 40)}]`, v.slice(0, 200));
+      }
+    }
 
     const res = await this.fetchImpl(`${this.baseUrl}/checkout/sessions`, {
       method: 'POST',
@@ -104,7 +195,7 @@ export class StripeAdapter implements PaymentProviderAdapter {
       },
       body: body.toString(),
     });
-    if (!res.ok) throw new Error(`Stripe createCheckoutSession failed with HTTP ${res.status}`);
+    if (!res.ok) throw await parseStripeError(res, 'createCheckoutSession');
     const data = (await res.json()) as { id: string; url: string; payment_status: string };
     return { sessionId: data.id, url: data.url, status: data.payment_status };
   }
@@ -118,7 +209,7 @@ export class StripeAdapter implements PaymentProviderAdapter {
     const res = await this.fetchImpl(`${this.baseUrl}/checkout/sessions/${encodeURIComponent(sessionId)}`, {
       headers: { authorization: `Bearer ${this.creds.secretKey}` },
     });
-    if (!res.ok) throw new Error(`Stripe fetchSessionStatus failed with HTTP ${res.status}`);
+    if (!res.ok) throw await parseStripeError(res, 'fetchSessionStatus');
     const data = (await res.json()) as {
       payment_status: string;
       amount_total: number;
@@ -144,7 +235,7 @@ export class StripeAdapter implements PaymentProviderAdapter {
       },
       body: body.toString(),
     });
-    if (!res.ok) throw new Error(`Stripe createRefund failed with HTTP ${res.status}`);
+    if (!res.ok) throw await parseStripeError(res, 'createRefund');
     const data = (await res.json()) as { id: string; status: string };
     return { refundId: data.id, status: data.status };
   }

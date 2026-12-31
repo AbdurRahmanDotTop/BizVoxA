@@ -24,7 +24,12 @@ import {
 import { RazorpayAdapter } from './razorpay';
 import { CashfreeAdapter } from './cashfree';
 import { PayUAdapter } from './payu';
-import { StripeAdapter, validateStripeKeyPrefix } from './stripe';
+import {
+  StripeAdapter,
+  StripeApiError,
+  validateStripeKeyPrefix,
+  validateStripePublishableKeyPrefix,
+} from './stripe';
 import { PayPalAdapter } from './paypal';
 import { GATEWAY_REGISTRY } from './registry';
 
@@ -305,11 +310,23 @@ export function validateGatewayConfiguration(params: {
     if (!keySecret || keySecret.length < 10) issues.push('Missing or invalid Razorpay Key Secret.');
     if (!webhookSecret) warnings.push('Webhook Secret is blank — configure it to enable verified Razorpay webhooks.');
   } else if (params.provider === 'stripe') {
-    if (!keySecret) issues.push('Missing Stripe Secret Key.');
-    else if (!validateStripeKeyPrefix(keySecret, environment)) {
-      issues.push(`Stripe ${environment} secret key must start with ${environment === 'sandbox' ? 'sk_test_' : 'sk_live_'}.`);
+    if (keyId && !validateStripePublishableKeyPrefix(keyId, environment)) {
+      issues.push(
+        `Stripe ${environment} Publishable Key must start with "${environment === 'sandbox' ? 'pk_test_' : 'pk_live_'}" (do not mix Sandbox and Live keys).`
+      );
     }
-    if (!webhookSecret) warnings.push('Stripe webhook signing secret (whsec_) is blank.');
+    if (!keySecret) {
+      issues.push('Missing Stripe Secret Key.');
+    } else if (keySecret.startsWith('pk_')) {
+      issues.push('A Publishable Key (pk_...) was pasted into the Stripe Secret Key field. Paste your Secret Key (sk_... or rk_...) instead.');
+    } else if (!validateStripeKeyPrefix(keySecret, environment)) {
+      issues.push(`Stripe ${environment} secret key must start with ${environment === 'sandbox' ? 'sk_test_ or rk_test_' : 'sk_live_ or rk_live_'}.`);
+    }
+    if (!webhookSecret) {
+      warnings.push('Stripe webhook signing secret (whsec_) is blank — automatic webhook confirmation will stay blocked until added.');
+    } else if (!webhookSecret.startsWith('whsec_')) {
+      warnings.push('Stripe webhook signing secret normally starts with "whsec_". Verify it from Stripe Dashboard → Developers → Webhooks.');
+    }
   } else if (params.provider === 'cashfree') {
     if (!keyId) issues.push('Missing Cashfree App / Client ID.');
     if (!keySecret) issues.push('Missing Cashfree Client Secret.');
@@ -715,8 +732,42 @@ export async function createRealCheckoutSession(params: {
   } catch (err) {
     if (err instanceof GatewayDiagnosticError) throw err;
     const rawMsg = err instanceof Error ? err.message : 'Unknown gateway error';
-    const isAuth = /HTTP 401|HTTP 403|unauthor|authenticat|invalid.*key|signature/i.test(rawMsg);
-    const isCurrency = /currency|unsupported.*curr/i.test(rawMsg);
+    const isStripeErr = err instanceof StripeApiError;
+    const isCrossBorder = /cross[- ]border/i.test(rawMsg);
+    const isNoPaymentMethods = /no valid payment method types|activated payment methods/i.test(rawMsg);
+    const isChargesDisabled = /charges_enabled|account cannot currently make live charges|cannot accept payments/i.test(rawMsg);
+    const isAuth =
+      (isStripeErr && (err.httpStatus === 401 || err.httpStatus === 403)) ||
+      /HTTP 401|HTTP 403|unauthor|authenticat|invalid.*key|signature/i.test(rawMsg);
+    const isCurrency = isCrossBorder || /currency|unsupported.*curr/i.test(rawMsg);
+
+    if (isCrossBorder) {
+      throw new GatewayDiagnosticError(
+        'CURRENCY_UNSUPPORTED',
+        `${spec.name} is not enabled for cross-border ${params.currency.toUpperCase()} payments on this account yet. Try switching currency or choosing another payment method (e.g. UPI / QR or Bank Transfer).`,
+        rawMsg,
+        422,
+        false
+      );
+    }
+    if (isNoPaymentMethods || isChargesDisabled) {
+      throw new GatewayDiagnosticError(
+        'CONFIGURATION_INVALID',
+        `${spec.name} account is not ready to accept ${params.currency.toUpperCase()} payments yet (payment methods or live charges are disabled in the merchant dashboard). Please pick another payment method or contact Support@BizVoxa.Top.`,
+        rawMsg,
+        422,
+        false
+      );
+    }
+    if (isStripeErr && err.httpStatus === 400) {
+      throw new GatewayDiagnosticError(
+        'CONFIGURATION_INVALID',
+        `${spec.name} could not create a checkout session for ${params.currency.toUpperCase()}. Please verify the account settings or choose another payment method.`,
+        rawMsg,
+        422,
+        false
+      );
+    }
     throw new GatewayDiagnosticError(
       isAuth ? 'AUTH_FAILED' : isCurrency ? 'CURRENCY_UNSUPPORTED' : 'SESSION_FAILED',
       isAuth
@@ -937,34 +988,63 @@ export async function testGatewayConnection(
     }
 
     if (conn.provider === 'stripe') {
-      const res = await fetchImpl('https://api.stripe.com/v1/balance', {
-        headers: { authorization: `Bearer ${keySec.value}` },
-      });
-      if (res.status === 401 || res.status === 403) {
+      const adapter = new StripeAdapter(
+        { secretKey: keySec.value, webhookSecret: wh.value, environment: conn.environment },
+        fetchImpl
+      );
+      try {
+        const acct = await adapter.fetchAccountHealth();
+        const details: string[] = [...validation.warnings];
+        if (acct.country === 'IN' && acct.defaultCurrency === 'INR') {
+          details.push(
+            'India Stripe account detected (default INR): non-INR cross-border currencies require Stripe export/cross-border approval in Dashboard → Settings.'
+          );
+        }
+        if (acct.currentlyDueCount > 0) {
+          details.push(`${acct.currentlyDueCount} Stripe verification requirement(s) currently due in Dashboard.`);
+        }
+        if (!acct.chargesEnabled) {
+          return {
+            healthStatus: 'configuration_invalid',
+            ok: false,
+            code: 'CHARGES_DISABLED',
+            summary: `Stripe ${conn.environment} key authenticated (${acct.country || 'unknown'}/${acct.defaultCurrency}), but CHARGES ARE DISABLED (charges_enabled: false, payouts_enabled: ${acct.payoutsEnabled}). Complete account activation & enable payment methods in Stripe Dashboard before enabling checkout.`,
+            details,
+            environment: conn.environment,
+            webhookConfigured,
+            latencyMs: Date.now() - started,
+            checkedAt,
+          };
+        }
         return {
-          healthStatus: 'configuration_invalid',
-          ok: false,
-          code: 'AUTH_FAILED',
-          summary: `Stripe rejected the Secret Key (HTTP ${res.status}).`,
-          details: validation.warnings,
+          healthStatus: webhookConfigured ? 'operational' : 'connected',
+          ok: true,
+          code: webhookConfigured ? 'OPERATIONAL' : 'CONNECTED_NO_WEBHOOK',
+          summary: webhookConfigured
+            ? `Stripe ${conn.environment} account ready (${acct.country}/${acct.defaultCurrency}, charges enabled) & webhook secret set.`
+            : `Stripe ${conn.environment} account ready (${acct.country}/${acct.defaultCurrency}, charges enabled), but webhook secret (whsec_) is blank.`,
+          details,
           environment: conn.environment,
           webhookConfigured,
           latencyMs: Date.now() - started,
           checkedAt,
         };
+      } catch (stripeErr) {
+        if (stripeErr instanceof StripeApiError && (stripeErr.httpStatus === 401 || stripeErr.httpStatus === 403)) {
+          return {
+            healthStatus: 'configuration_invalid',
+            ok: false,
+            code: 'AUTH_FAILED',
+            summary: stripeErr.message,
+            details: ['Check Sandbox vs Live secret key and restricted key permissions.', ...validation.warnings],
+            environment: conn.environment,
+            webhookConfigured,
+            latencyMs: Date.now() - started,
+            checkedAt,
+          };
+        }
+        throw stripeErr;
       }
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return {
-        healthStatus: webhookConfigured ? 'operational' : 'connected',
-        ok: true,
-        code: webhookConfigured ? 'OPERATIONAL' : 'CONNECTED_NO_WEBHOOK',
-        summary: `Stripe ${conn.environment} API authenticated successfully.`,
-        details: validation.warnings,
-        environment: conn.environment,
-        webhookConfigured,
-        latencyMs: Date.now() - started,
-        checkedAt,
-      };
     }
 
     if (conn.provider === 'paypal') {
