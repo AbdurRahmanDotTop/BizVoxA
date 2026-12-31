@@ -35,6 +35,9 @@ describe('BizVoxa branded email templates', () => {
       expect(tpl.html).toContain('421605');
       expect(tpl.html.toLowerCase()).not.toContain('powered by supabase');
       expect(tpl.html.toLowerCase()).not.toContain('supabase auth');
+      expect(tpl.html).not.toContain('{{');
+      expect(tpl.html).not.toContain('undefined');
+      expect(tpl.text).not.toContain('{{');
       expect(tpl.text.length).toBeGreaterThan(20);
     }
   });

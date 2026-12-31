@@ -4,10 +4,13 @@ import { z } from 'zod';
 import { createClient } from '@/lib/supabase/server';
 import { createServiceClient } from '@/lib/supabase/service';
 import {
+  activateTenantAfterVerifiedPayment,
   getSuperAdminEmails,
   syncTenantEmailVerification,
 } from '@/lib/activation/gate';
 import { sendLifecycleEmail } from '@/lib/email/templates';
+import { decrypt } from '@/lib/whatsapp/encryption';
+import { PayGlocalAdapter } from '@/lib/payments/payglocal';
 import { ALL_PAYMENT_PROVIDERS, GATEWAY_REGISTRY } from '@/lib/payments/registry';
 import { computePayableBreakdown } from '@/lib/payments/payable-summary';
 import type { PaymentProvider } from '@/lib/payments/adapter';
@@ -28,13 +31,91 @@ const SubmitActivationSchema = z.object({
  * - POST: creates an activation payment intent (online gateway OR manual UPI/QR/Bank/Cash + UTR/proof).
  *         Manual methods ALWAYS enter `pending_manual_review` — NEVER auto-activate!
  */
-export async function GET() {
+export async function GET(request: NextRequest) {
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
-  const snapshot = await syncTenantEmailVerification(user.id, Boolean(user.email_confirmed_at));
+  const isExplicitCheck = request.nextUrl.searchParams.get('check') === 'true';
   const admin = createServiceClient();
+
+  // Read live Auth record directly (never rely solely on a possibly stale JWT cookie claim!)
+  const { data: liveAuthUser } = await admin.auth.admin.getUserById(user.id).catch(() => ({ data: null }));
+  const liveEmailConfirmed = Boolean(liveAuthUser?.user?.email_confirmed_at ?? user.email_confirmed_at);
+
+  let snapshot = await syncTenantEmailVerification(user.id, liveEmailConfirmed);
+  let gatewayChecked = false;
+  let gatewayMessage: string | null = null;
+
+  // On explicit Check Status / Refresh Status, reconcile any pending PayGlocal gateway intent live!
+  if (isExplicitCheck && snapshot && !snapshot.canAccessDashboard) {
+    const { data: pendingGateway } = await admin
+      .from('platform_payment_intents')
+      .select('id, connection_id, provider, provider_reference_id, idempotency_key, plan_id, billing_interval, amount_minor, currency')
+      .eq('tenant_id', snapshot.tenantId)
+      .eq('status', 'created')
+      .eq('provider', 'payglocal')
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (pendingGateway?.provider_reference_id && pendingGateway.connection_id) {
+      const { data: conn } = await admin
+        .from('platform_payment_provider_connections')
+        .select('environment, key_id_enc, key_secret_enc, is_active')
+        .eq('id', pendingGateway.connection_id)
+        .maybeSingle();
+      if (conn?.is_active && conn.key_id_enc && conn.key_secret_enc) {
+        try {
+          const [merchantId, publicKeyId] = decrypt(conn.key_id_enc).split('::');
+          const privateKeyPem = decrypt(conn.key_secret_enc);
+          if (merchantId && publicKeyId && privateKeyPem.includes('BEGIN')) {
+            gatewayChecked = true;
+            const adapter = new PayGlocalAdapter({
+              merchantId,
+              keyId: publicKeyId,
+              privateKeyPem,
+              environment: conn.environment === 'live' ? 'live' : 'sandbox',
+            });
+            const st = await adapter.fetchTransactionStatus(pendingGateway.provider_reference_id);
+            const mapped = st.status;
+            if (mapped === 'paid') {
+              await admin
+                .from('platform_payment_intents')
+                .update({
+                  status: 'paid',
+                  amount_paid_minor: pendingGateway.amount_minor,
+                  updated_at: new Date().toISOString(),
+                })
+                .eq('id', pendingGateway.id);
+              await activateTenantAfterVerifiedPayment({
+                tenantId: snapshot.tenantId,
+                planId: pendingGateway.plan_id,
+                billingInterval: pendingGateway.billing_interval ?? 'monthly',
+                source: 'verified_gateway_webhook',
+                referenceNote: `payglocal_status:${pendingGateway.provider_reference_id}`,
+                amountLabel: `${pendingGateway.currency} ${(Number(pendingGateway.amount_minor) / 100).toFixed(2)}`,
+              });
+              snapshot = await syncTenantEmailVerification(user.id, liveEmailConfirmed);
+              gatewayMessage = 'Payment confirmed by PayGlocal! Account activation updated.';
+            } else if (mapped === 'failed' || mapped === 'cancelled' || mapped === 'expired') {
+              await admin
+                .from('platform_payment_intents')
+                .update({
+                  status: 'failed',
+                  rejection_reason: `Gateway reported status: ${st.rawStatus}`,
+                  updated_at: new Date().toISOString(),
+                })
+                .eq('id', pendingGateway.id);
+              gatewayMessage = `PayGlocal reported failed/cancelled status (${st.rawStatus}). Please retry payment.`;
+            }
+          }
+        } catch {
+          gatewayMessage = 'Unable to reach PayGlocal status endpoint right now. Please try again shortly.';
+        }
+      }
+    }
+  }
 
   const [plansRes, pricesRes, gatewaysRes, historyRes, invoicesRes] = await Promise.all([
     admin.from('plans').select('id, code, name, description, is_custom_quote, currency, monthly_price_minor, annual_price_minor').eq('is_public', true).eq('is_active', true).order('sort_order', { ascending: true }),
@@ -94,10 +175,39 @@ export async function GET() {
     })
   );
 
+  const latestPending = history.find((h) => h.status === 'offline_awaiting_verification');
+  const latestRejected = history.find((h) => h.status === 'failed' || h.status === 'rejected');
+  let statusSummary: 'active' | 'pending_email' | 'pending_manual_review' | 'pending_payment' | 'rejected' | 'suspended' = 'pending_payment';
+  let statusMessage = 'Submit your subscription payment details below to continue workspace activation.';
+
+  if (snapshot?.canAccessDashboard) {
+    statusSummary = 'active';
+    statusMessage = 'Your email and subscription payment are both verified — your workspace is active!';
+  } else if (snapshot?.accountActivationStatus === 'suspended') {
+    statusSummary = 'suspended';
+    statusMessage = 'This workspace is currently suspended. Contact Support@BizVoxa.Top for assistance.';
+  } else if (snapshot?.accountActivationStatus === 'rejected') {
+    statusSummary = 'rejected';
+    statusMessage = `Payment rejected: ${snapshot.rejectionReason ?? latestRejected?.rejection_reason ?? 'Please resubmit valid payment details and proof.'}`;
+  } else if (latestPending || snapshot?.paymentVerificationStatus === 'pending_manual_review') {
+    statusSummary = 'pending_manual_review';
+    statusMessage = latestPending
+      ? `Status checked: Payment ${latestPending.submissionRef} (UTR: ${latestPending.offline_reference_note ?? 'N/A'}) is still pending Super Admin verification.`
+      : 'Status checked: Your manual payment is pending Super Admin verification.';
+  } else if (!snapshot?.emailVerified) {
+    statusSummary = 'pending_email';
+    statusMessage = 'Email verification is still pending. Open the verification link sent to your email address (or resend it).';
+  }
+  if (gatewayMessage) statusMessage = gatewayMessage;
+
   return NextResponse.json({
     activation: snapshot,
-    userEmail: user.email,
-    authEmailConfirmed: Boolean(user.email_confirmed_at),
+    userEmail: liveAuthUser?.user?.email ?? user.email,
+    authEmailConfirmed: liveEmailConfirmed,
+    checkedAt: new Date().toISOString(),
+    gatewayChecked,
+    statusSummary,
+    statusMessage,
     plans: plansRes.data ?? [],
     planPrices: pricesRes.data ?? [],
     paymentOptions,

@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   AlertTriangle,
@@ -51,6 +51,9 @@ interface ActivationData {
   } | null;
   userEmail: string;
   authEmailConfirmed: boolean;
+  checkedAt?: string;
+  statusSummary?: 'active' | 'pending_email' | 'pending_manual_review' | 'pending_payment' | 'rejected' | 'suspended';
+  statusMessage?: string;
   plans: Array<{ id: string; code: string; name: string; description: string; is_custom_quote: boolean; currency: string; monthly_price_minor: number | null; annual_price_minor: number | null }>;
   planPrices: Array<{ plan_id: string; currency_code: string; monthly_price_minor: number | null; annual_price_minor: number | null }>;
   paymentOptions: Array<{
@@ -71,6 +74,8 @@ function statusBadge(status: string): { label: string; cls: string } {
   return { label: status, cls: 'bg-muted text-muted-foreground' };
 }
 
+type FeedbackState = { tone: 'ok' | 'pending' | 'err'; text: string } | null;
+
 export function ActivationGateClient() {
   const { selectedCurrency, formatMinor } = useGlobalConfig();
   const [data, setData] = useState<ActivationData | null>(null);
@@ -81,34 +86,91 @@ export function ActivationGateClient() {
   const [proofPath, setProofPath] = useState('');
   const [uploading, setUploading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [feedback, setFeedback] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+  const [checkingStatus, setCheckingStatus] = useState(false);
+  const [lastCheckedAt, setLastCheckedAt] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<FeedbackState>(null);
+  const inFlightCheckRef = useRef(false);
 
-  const load = useCallback(async () => {
-    const res = await fetch('/api/onboarding/activation', { cache: 'no-store' });
-    if (res.ok) {
-      const b = (await res.json()) as ActivationData;
-      setData(b);
-      if (b.activation?.selectedPlanId && !planId) setPlanId(b.activation.selectedPlanId);
-      else if (b.plans[0] && !planId) setPlanId(b.plans[0].id);
-      if (b.paymentOptions[0] && !optionId) setOptionId(b.paymentOptions[0].id);
-    }
-  }, [optionId, planId]);
+  const checkStatus = useCallback(
+    async (explicit: boolean) => {
+      if (inFlightCheckRef.current) return;
+      inFlightCheckRef.current = true;
+      if (explicit) setCheckingStatus(true);
+
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 15_000);
+
+      try {
+        const res = await fetch(
+          explicit ? '/api/onboarding/activation?check=true' : '/api/onboarding/activation',
+          { cache: 'no-store', signal: controller.signal }
+        );
+        if (!res.ok) {
+          const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+          if (explicit) {
+            setFeedback({
+              tone: 'err',
+              text: errBody.error ?? `Status check failed (HTTP ${res.status}). Please retry.`,
+            });
+          }
+          return;
+        }
+        const b = (await res.json().catch(() => null)) as ActivationData | null;
+        if (!b || typeof b !== 'object') {
+          if (explicit) {
+            setFeedback({ tone: 'err', text: 'Received an unexpected response while checking status. Please retry.' });
+          }
+          return;
+        }
+
+        setData(b);
+        setPlanId((prev) => prev || b.activation?.selectedPlanId || b.plans[0]?.id || '');
+        setOptionId((prev) => prev || b.paymentOptions[0]?.id || '');
+        const checkedTime = b.checkedAt ? new Date(b.checkedAt) : new Date();
+        const timeStr = checkedTime.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        setLastCheckedAt(timeStr);
+
+        if (explicit) {
+          const summary = b.statusSummary;
+          if (summary === 'active' || b.activation?.canAccessDashboard) {
+            setFeedback({
+              tone: 'ok',
+              text: `Verified at ${timeStr}: Your email and payment are confirmed — your workspace is active! Click Open Dashboard to continue.`,
+            });
+          } else if (summary === 'rejected' || summary === 'suspended') {
+            setFeedback({
+              tone: 'err',
+              text: `${b.statusMessage ?? 'Payment verification failed.'} (Checked at ${timeStr})`,
+            });
+          } else {
+            setFeedback({
+              tone: 'pending',
+              text: `${b.statusMessage ?? 'Still awaiting payment confirmation.'} (Checked at ${timeStr})`,
+            });
+          }
+        }
+      } catch (err) {
+        if (explicit) {
+          const isTimeout = err instanceof DOMException && err.name === 'AbortError';
+          setFeedback({
+            tone: 'err',
+            text: isTimeout
+              ? 'Status check timed out after 15 seconds. Please check your connection and try again.'
+              : 'Network error while reaching the activation server. Please try again.',
+          });
+        }
+      } finally {
+        clearTimeout(timeoutId);
+        inFlightCheckRef.current = false;
+        if (explicit) setCheckingStatus(false);
+      }
+    },
+    []
+  );
 
   useEffect(() => {
-    let cancelled = false;
-    async function init() {
-      const res = await fetch('/api/onboarding/activation', { cache: 'no-store' });
-      if (!cancelled && res.ok) {
-        const b = (await res.json()) as ActivationData;
-        setData(b);
-        if (b.activation?.selectedPlanId) setPlanId(b.activation.selectedPlanId);
-        else if (b.plans[0]) setPlanId(b.plans[0].id);
-        if (b.paymentOptions[0]) setOptionId(b.paymentOptions[0].id);
-      }
-    }
-    void init();
-    return () => { cancelled = true; };
-  }, []);
+    void checkStatus(false);
+  }, [checkStatus]);
 
   async function handleResendEmail() {
     if (!data?.userEmail) return;
@@ -131,18 +193,23 @@ export function ActivationGateClient() {
     if (!file) return;
     setUploading(true);
     setFeedback(null);
-    const fd = new FormData();
-    fd.append('purpose', 'activation_proof');
-    fd.append('file', file);
-    const res = await fetch('/api/payments/media', { method: 'POST', body: fd });
-    const body = (await res.json().catch(() => ({}))) as { error?: string; path?: string };
-    setUploading(false);
-    if (!res.ok || !body.path) {
-      setFeedback({ tone: 'err', text: body.error ?? 'Proof upload failed.' });
-      return;
+    try {
+      const fd = new FormData();
+      fd.append('purpose', 'activation_proof');
+      fd.append('file', file);
+      const res = await fetch('/api/payments/media', { method: 'POST', body: fd });
+      const body = (await res.json().catch(() => ({}))) as { error?: string; path?: string };
+      if (!res.ok || !body.path) {
+        setFeedback({ tone: 'err', text: body.error ?? 'Proof upload failed.' });
+        return;
+      }
+      setProofPath(body.path);
+      setFeedback({ tone: 'ok', text: 'Payment proof screenshot uploaded securely (PNG/JPEG/WebP verified).' });
+    } catch {
+      setFeedback({ tone: 'err', text: 'Network error uploading proof screenshot.' });
+    } finally {
+      setUploading(false);
     }
-    setProofPath(body.path);
-    setFeedback({ tone: 'ok', text: 'Payment proof screenshot uploaded securely (PNG/JPEG/WebP verified).' });
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -177,7 +244,9 @@ export function ActivationGateClient() {
       setFeedback({ tone: 'ok', text: body.message ?? 'Payment submitted successfully for verification.' });
       setUtr('');
       setProofPath('');
-      await load();
+      await checkStatus(false);
+    } catch {
+      setFeedback({ tone: 'err', text: 'Network error while submitting payment details.' });
     } finally {
       setSubmitting(false);
     }
@@ -200,14 +269,33 @@ export function ActivationGateClient() {
   const formattedAmount = payable ? formatMinor(payable.totalMinor, selectedCurrency) : `Pending (${selectedCurrency})`;
   const isManual = selectedOpt ? GATEWAY_REGISTRY[selectedOpt.provider]?.isOffline : false;
 
+  const feedbackStyle =
+    feedback?.tone === 'ok'
+      ? 'border-[#006B5C]/40 bg-[#E6F4EE] text-[#00382E]'
+      : feedback?.tone === 'pending'
+        ? 'border-amber-500/40 bg-amber-500/10 text-amber-950 dark:text-amber-200'
+        : 'border-[#BA1A1A]/40 bg-[#FFEDE9] text-[#5D1807]';
+
   return (
     <div className="mx-auto max-w-4xl space-y-6 px-4 py-10 sm:px-6">
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border pb-4">
         <BizVoxaLogo variant="full" className="h-8 w-auto" />
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {lastCheckedAt && (
+            <span className="text-[11px] text-muted-foreground" aria-live="polite">
+              Last checked: {lastCheckedAt}
+            </span>
+          )}
           <CurrencySelector compact ariaLabel="Activation pricing currency" />
-          <button type="button" onClick={() => void load()} className="inline-flex items-center gap-1 rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-muted">
-            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />Check status
+          <button
+            type="button"
+            disabled={checkingStatus}
+            aria-busy={checkingStatus}
+            onClick={() => void checkStatus(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-semibold hover:bg-muted disabled:opacity-60"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${checkingStatus ? 'animate-spin text-[#006B5C]' : ''}`} aria-hidden="true" />
+            {checkingStatus ? 'Checking...' : 'Check status'}
           </button>
         </div>
       </div>
@@ -255,13 +343,13 @@ export function ActivationGateClient() {
       {feedback && (
         <div
           role={feedback.tone === 'err' ? 'alert' : 'status'}
-          className={`rounded-xl border px-4 py-3 text-sm font-medium ${
-            feedback.tone === 'ok'
-              ? 'border-[#006B5C]/40 bg-[#E6F4EE] text-[#00382E]'
-              : 'border-[#BA1A1A]/40 bg-[#FFEDE9] text-[#5D1807]'
-          }`}
+          aria-live="polite"
+          className={`flex items-start gap-2.5 rounded-xl border px-4 py-3 text-sm font-medium ${feedbackStyle}`}
         >
-          {feedback.text}
+          {feedback.tone === 'ok' && <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#006B5C]" aria-hidden="true" />}
+          {feedback.tone === 'pending' && <Clock className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />}
+          {feedback.tone === 'err' && <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#BA1A1A]" aria-hidden="true" />}
+          <span>{feedback.text}</span>
         </div>
       )}
 
@@ -368,9 +456,18 @@ export function ActivationGateClient() {
 
       {/* Submitted Payment Verification History */}
       <section className="overflow-x-auto rounded-2xl border border-border bg-card" tabIndex={0} aria-label="Submitted activation payments">
-        <div className="flex items-center justify-between border-b border-border px-5 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-5 py-3">
           <h2 className="text-sm font-bold text-foreground">Submitted Payment Details &amp; Verification Status ({data?.history?.length ?? 0})</h2>
-          <button type="button" onClick={() => void load()} className="text-xs font-semibold text-[#006B5C] hover:underline">Refresh status</button>
+          <button
+            type="button"
+            disabled={checkingStatus}
+            aria-busy={checkingStatus}
+            onClick={() => void checkStatus(true)}
+            className="inline-flex items-center gap-1 text-xs font-semibold text-[#006B5C] hover:underline disabled:opacity-60"
+          >
+            <RefreshCw className={`h-3 w-3 ${checkingStatus ? 'animate-spin' : ''}`} aria-hidden="true" />
+            {checkingStatus ? 'Refreshing...' : 'Refresh status'}
+          </button>
         </div>
         <table className="w-full min-w-[680px] text-left text-xs">
           <thead className="bg-muted/40 uppercase text-muted-foreground">

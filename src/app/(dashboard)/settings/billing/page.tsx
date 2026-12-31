@@ -94,11 +94,18 @@ export default function BillingSettingsPage() {
   const [proofPath, setProofPath] = useState('');
   const [uploading, setUploading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [lastCheckedAt, setLastCheckedAt] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
 
-  const load = useCallback(async () => {
-    const res = await fetch('/api/v1/billing/upgrade', { cache: 'no-store' });
-    if (res.ok) {
+  const load = useCallback(async (explicit = false) => {
+    if (explicit) setRefreshing(true);
+    try {
+      const res = await fetch('/api/v1/billing/upgrade', { cache: 'no-store' });
+      if (!res.ok) {
+        if (explicit) setFeedback({ tone: 'err', text: `Failed to refresh billing status (HTTP ${res.status}).` });
+        return;
+      }
       const b = (await res.json()) as BillingPayload;
       setData(b);
       if (b.paymentOptions[0] && !optionId) setOptionId(b.paymentOptions[0].id);
@@ -106,8 +113,23 @@ export default function BillingSettingsPage() {
         const firstOther = b.plans.find((p) => !p.is_custom_quote && p.id !== b.entitlements.currentPlan?.id);
         if (firstOther) setTargetPlanId(firstOther.id);
       }
+      await refreshEntitlements();
+      const timeStr = new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      setLastCheckedAt(timeStr);
+      if (explicit) {
+        const pending = b.history.intents.filter((x) => x.status === 'offline_awaiting_verification').length;
+        setFeedback({
+          tone: 'ok',
+          text: pending > 0
+            ? `Status refreshed at ${timeStr}: Active plan "${b.entitlements.currentPlan?.name ?? 'None'}". ${pending} payment(s) pending Super Admin verification.`
+            : `Status refreshed at ${timeStr}: Active plan "${b.entitlements.currentPlan?.name ?? 'None'}" (${b.entitlements.subscriptionStatus ?? 'inactive'}).`,
+        });
+      }
+    } catch {
+      if (explicit) setFeedback({ tone: 'err', text: 'Network error while refreshing billing status.' });
+    } finally {
+      if (explicit) setRefreshing(false);
     }
-    await refreshEntitlements();
   }, [optionId, refreshEntitlements, targetPlanId]);
 
   useEffect(() => {
@@ -212,10 +234,18 @@ export default function BillingSettingsPage() {
             Active plan entitlements are enforced across both UI and APIs. Upgrades take effect only after verified payment confirmation.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {lastCheckedAt && <span className="text-[11px] text-muted-foreground">Last checked: {lastCheckedAt}</span>}
           <CurrencySelector compact ariaLabel="Billing currency" />
-          <button type="button" onClick={() => void load()} className="inline-flex items-center gap-1 rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-muted">
-            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />Refresh
+          <button
+            type="button"
+            disabled={refreshing}
+            aria-busy={refreshing}
+            onClick={() => void load(true)}
+            className="inline-flex items-center gap-1 rounded-lg border border-border px-3 py-1.5 text-xs font-semibold hover:bg-muted disabled:opacity-60"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin text-[#006B5C]' : ''}`} aria-hidden="true" />
+            {refreshing ? 'Refreshing...' : 'Refresh'}
           </button>
         </div>
       </div>

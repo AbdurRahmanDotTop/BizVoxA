@@ -22,3 +22,23 @@ shadow_port = 54320
 # one failure mode this whole check exists to prevent. 17 is the CLI's
 # current default, not a reading of the live project.
 major_version = 17
+
+[auth.email.template.confirmation]
+subject = "Verify Your Email Address – BizVoxa"
+content_path = "./supabase/templates/confirmation.html"
+
+[auth.email.template.recovery]
+subject = "Reset Your BizVoxa Account Password"
+content_path = "./supabase/templates/recovery.html"
+
+[auth.email.template.invite]
+subject = "You Have Been Invited to Join a BizVoxa Workspace"
+content_path = "./supabase/templates/invite.html"
+
+[auth.email.template.magic_link]
+subject = "Your BizVoxa Sign-In Link"
+content_path = "./supabase/templates/magic_link.html"
+
+[auth.email.template.email_change]
+subject = "Confirm Your New Email Address – BizVoxa"
+content_path = "./supabase/templates/email_change.html"

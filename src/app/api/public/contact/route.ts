@@ -102,10 +102,19 @@ export async function POST(request: NextRequest) {
     .sendEmail({
       to: [{ email: 'Support@BizVoxa.Top', name: 'BizVoxa Support' }],
       replyTo: data.email,
-      subject: `BizVoxa Contact Request (${requestId.slice(0, 8)})`,
+      subject: `New Contact Inquiry – BizVoxa (${requestId.slice(0, 8)})`,
       html: renderBizVoxaEmailHtml({
+        preheader: `Contact inquiry from ${data.name}`,
+        badgeText: 'Support Inquiry',
+        badgeTone: 'blue',
         heading: 'New Contact Inquiry',
-        bodyHtml: `<p><strong>Name:</strong> ${escapeHtml(data.name)}</p><p><strong>Email:</strong> ${escapeHtml(data.email)}</p>${phoneE164 ? `<p><strong>Phone:</strong> ${escapeHtml(phoneE164)}</p>` : ''}${data.company ? `<p><strong>Company:</strong> ${escapeHtml(data.company)}</p>` : ''}<p>${escapeHtml(data.message)}</p>`,
+        bodyHtml: `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="margin:0 0 14px 0;background:#F7F9FC;border:1px solid #E4E9F0;border-radius:10px;">
+          <tr><td style="padding:9px 14px;font-size:13px;color:#667085;width:32%;">Name</td><td style="padding:9px 14px;font-size:13px;font-weight:700;color:#101828;text-align:right;">${escapeHtml(data.name)}</td></tr>
+          <tr><td style="padding:9px 14px;font-size:13px;color:#667085;border-top:1px solid #E4E9F0;">Email</td><td style="padding:9px 14px;font-size:13px;font-weight:700;color:#101828;border-top:1px solid #E4E9F0;text-align:right;">${escapeHtml(data.email)}</td></tr>
+          ${phoneE164 ? `<tr><td style="padding:9px 14px;font-size:13px;color:#667085;border-top:1px solid #E4E9F0;">Phone</td><td style="padding:9px 14px;font-size:13px;font-weight:700;color:#101828;border-top:1px solid #E4E9F0;text-align:right;">${escapeHtml(phoneE164)}</td></tr>` : ''}
+          ${data.company ? `<tr><td style="padding:9px 14px;font-size:13px;color:#667085;border-top:1px solid #E4E9F0;">Company</td><td style="padding:9px 14px;font-size:13px;font-weight:700;color:#101828;border-top:1px solid #E4E9F0;text-align:right;">${escapeHtml(data.company)}</td></tr>` : ''}
+        </table>
+        <p style="margin:0;white-space:pre-wrap;">${escapeHtml(data.message)}</p>`,
       }),
       text: `Contact from ${data.name} (${data.email}): ${data.message}`,
       tags: ['public-contact'],
