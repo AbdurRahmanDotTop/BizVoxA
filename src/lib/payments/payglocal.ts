@@ -21,7 +21,7 @@
  */
 
 import crypto from 'node:crypto';
-import type { PaymentProviderAdapter, PaymentStatus } from './adapter';
+import { parseProviderHttpError, type PaymentProviderAdapter, type PaymentStatus } from './adapter';
 
 export type PayGlocalEncryptionMode = 'jws_only' | 'jwe_and_jws';
 export type PayGlocalWebhookMode = 'auto' | 'jws' | 'hmac';
@@ -456,17 +456,7 @@ export class PayGlocalAdapter implements PaymentProviderAdapter {
     });
 
     if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      let providerMsg = '';
-      try {
-        const j = JSON.parse(errText) as { message?: string; detailedMessage?: string; status?: string };
-        providerMsg = j.detailedMessage || j.message || j.status || '';
-      } catch {
-        providerMsg = errText.slice(0, 180);
-      }
-      throw new Error(
-        `PayGlocal initiatePayCollect failed with HTTP ${res.status}${providerMsg ? `: ${providerMsg}` : ''}`
-      );
+      throw await parseProviderHttpError(res, 'payglocal', 'PayGlocal', 'initiatePayCollect');
     }
     const body = (await res.json()) as {
       gid?: string;
@@ -514,7 +504,7 @@ export class PayGlocalAdapter implements PaymentProviderAdapter {
       },
     });
     if (!res.ok) {
-      throw new Error(`PayGlocal fetchTransactionStatus failed with HTTP ${res.status}`);
+      throw await parseProviderHttpError(res, 'payglocal', 'PayGlocal', 'fetchTransactionStatus');
     }
     const body = (await res.json()) as {
       gid?: string;

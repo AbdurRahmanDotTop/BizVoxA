@@ -8,7 +8,7 @@
  *   (never trusts client redirects alone).
  */
 
-import { verifyHmacHexSignature, type PaymentProviderAdapter } from './adapter';
+import { parseProviderHttpError, verifyHmacHexSignature, type PaymentProviderAdapter } from './adapter';
 
 export interface PayPalCredentials {
   clientId: string;
@@ -53,7 +53,7 @@ export class PayPalAdapter implements PaymentProviderAdapter {
       },
       body: 'grant_type=client_credentials',
     });
-    if (!res.ok) throw new Error(`PayPal OAuth token failed with HTTP ${res.status}`);
+    if (!res.ok) throw await parseProviderHttpError(res, 'paypal', 'PayPal', 'OAuth token');
     const data = (await res.json()) as { access_token: string };
     return data.access_token;
   }
@@ -93,7 +93,7 @@ export class PayPalAdapter implements PaymentProviderAdapter {
         },
       }),
     });
-    if (!res.ok) throw new Error(`PayPal createOrder failed with HTTP ${res.status}`);
+    if (!res.ok) throw await parseProviderHttpError(res, 'paypal', 'PayPal', 'createOrder');
     const data = (await res.json()) as {
       id: string;
       status: string;
@@ -143,7 +143,7 @@ export class PayPalAdapter implements PaymentProviderAdapter {
     const res = await this.fetchImpl(`${this.baseUrl}/v2/checkout/orders/${encodeURIComponent(orderId)}`, {
       headers: { authorization: `Bearer ${token}` },
     });
-    if (!res.ok) throw new Error(`PayPal fetchOrderStatus failed with HTTP ${res.status}`);
+    if (!res.ok) throw await parseProviderHttpError(res, 'paypal', 'PayPal', 'fetchOrderStatus');
     const data = (await res.json()) as {
       status: string;
       purchase_units?: Array<{ reference_id?: string; amount?: { currency_code?: string; value?: string } }>;

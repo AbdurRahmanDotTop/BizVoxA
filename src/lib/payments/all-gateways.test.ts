@@ -15,6 +15,7 @@ import {
 } from './checkout-engine';
 import { encrypt } from '@/lib/whatsapp/encryption';
 import { PayPalAdapter } from './paypal';
+import { CashfreeAdapter } from './cashfree';
 import { maskAccountNumber } from './offline-methods';
 import { ALL_PAYMENT_PROVIDERS, GATEWAY_REGISTRY } from './registry';
 
@@ -204,5 +205,60 @@ describe('All 9 Payment Gateways Registry & Adapters', () => {
     );
     expect(healthFull.ok).toBe(true);
     expect(healthFull.healthStatus).toBe('operational');
+  });
+
+  it('parses Cashfree currency-not-enabled HTTP 400 as 422 CURRENCY_UNSUPPORTED and creates INR link cleanly', async () => {
+    process.env.ENCRYPTION_KEY = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+    const usdFailFetch = vi.fn().mockImplementation(async () =>
+      new Response(
+        JSON.stringify({ code: 'link_post_failed', message: 'Currency USD is not enabled', type: 'invalid_request_error' }),
+        { status: 400, headers: { 'content-type': 'application/json' } }
+      )
+    );
+    const cfConn: DecryptedConnectionRow = {
+      id: '33333333-3333-4333-8333-333333333333',
+      provider: 'cashfree',
+      environment: 'sandbox',
+      display_label: 'Cashfree Sandbox',
+      key_id_enc: encrypt('cf_test_client_id'),
+      key_secret_enc: encrypt('cf_test_client_secret'),
+      webhook_secret_enc: '',
+      public_config: {},
+      is_active: true,
+    };
+    await expect(
+      createRealCheckoutSession({
+        conn: cfConn,
+        referenceId: 'BVX-CF-USD',
+        amountMinor: 1900,
+        currency: 'USD',
+        description: 'Starter Monthly',
+        customerName: 'Demo',
+        callbackUrl: 'http://127.0.0.1:3000/payments/result/tok',
+        cancelUrl: 'http://127.0.0.1:3000/onboarding/activate',
+        idempotencyKey: 'idem-cf-usd',
+        fetchImpl: usdFailFetch as unknown as typeof fetch,
+      })
+    ).rejects.toMatchObject({ code: 'CURRENCY_UNSUPPORTED', httpStatus: 422 });
+
+    const inrOkFetch = vi.fn().mockImplementation(async () =>
+      new Response(
+        JSON.stringify({ link_id: 'BVX-CF-INR', link_status: 'ACTIVE', link_url: 'https://sandbox.cashfree.com/pg/links/BVX-CF-INR' }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )
+    );
+    const cfAdapter = new CashfreeAdapter(
+      { clientId: 'cf_id', clientSecret: 'cf_sec', webhookSecret: '', environment: 'sandbox' },
+      inrOkFetch as unknown as typeof fetch
+    );
+    const link = await cfAdapter.createPaymentLink({
+      linkId: 'BVX-CF-INR',
+      amountMinor: 99900,
+      currency: 'INR',
+      purpose: 'Starter Monthly',
+      customerName: 'Demo',
+      customerPhone: '9999999999',
+    });
+    expect(link.shortUrl).toContain('sandbox.cashfree.com');
   });
 });

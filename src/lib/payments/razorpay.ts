@@ -5,6 +5,7 @@
  */
 
 import {
+  parseProviderHttpError,
   verifyHmacHexSignature,
   type PaymentProviderAdapter,
 } from './adapter';
@@ -65,15 +66,7 @@ export class RazorpayAdapter implements PaymentProviderAdapter {
         ...(input.notes ? { notes: input.notes } : {}),
       }),
     });
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      let desc = '';
-      try {
-        const j = JSON.parse(errText) as { error?: { description?: string; code?: string } };
-        desc = j.error?.description ?? j.error?.code ?? '';
-      } catch { /* ignore */ }
-      throw new Error(`Razorpay createOrder failed with HTTP ${res.status}${desc ? `: ${desc}` : ''}`);
-    }
+    if (!res.ok) throw await parseProviderHttpError(res, 'razorpay', 'Razorpay', 'createOrder');
     const data = (await res.json()) as { id: string; amount: number; currency: string; status: string };
     return {
       orderId: data.id,
@@ -87,7 +80,7 @@ export class RazorpayAdapter implements PaymentProviderAdapter {
     const res = await this.fetchImpl(`${this.baseUrl}/orders/${encodeURIComponent(orderId)}/payments`, {
       headers: { authorization: this.authHeader() },
     });
-    if (!res.ok) throw new Error(`Razorpay fetchOrderPayments failed with HTTP ${res.status}`);
+    if (!res.ok) throw await parseProviderHttpError(res, 'razorpay', 'Razorpay', 'fetchOrderPayments');
     const data = (await res.json()) as {
       items?: Array<{ id: string; status: string; amount: number; currency: string }>;
     };
@@ -130,15 +123,7 @@ export class RazorpayAdapter implements PaymentProviderAdapter {
         ...(input.callbackUrl ? { callback_url: input.callbackUrl, callback_method: 'get' } : {}),
       }),
     });
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      let desc = '';
-      try {
-        const j = JSON.parse(errText) as { error?: { description?: string } };
-        desc = j.error?.description ?? '';
-      } catch { /* ignore */ }
-      throw new Error(`Razorpay createPaymentLink failed with HTTP ${res.status}${desc ? `: ${desc}` : ''}`);
-    }
+    if (!res.ok) throw await parseProviderHttpError(res, 'razorpay', 'Razorpay', 'createPaymentLink');
     const data = (await res.json()) as { id: string; short_url: string; status: string };
     return { providerLinkId: data.id, shortUrl: data.short_url, status: data.status };
   }
@@ -165,7 +150,7 @@ export class RazorpayAdapter implements PaymentProviderAdapter {
         notes: { reference_id: input.referenceId },
       }),
     });
-    if (!res.ok) throw new Error(`Razorpay createDynamicQr failed with HTTP ${res.status}`);
+    if (!res.ok) throw await parseProviderHttpError(res, 'razorpay', 'Razorpay', 'createDynamicQr');
     const data = (await res.json()) as { id: string; image_url: string; status: string };
     return { providerQrId: data.id, imageUrl: data.image_url, status: data.status };
   }
@@ -180,7 +165,7 @@ export class RazorpayAdapter implements PaymentProviderAdapter {
       `${this.baseUrl}/payments/${encodeURIComponent(providerPaymentId)}`,
       { headers: { authorization: this.authHeader() } }
     );
-    if (!res.ok) throw new Error(`Razorpay fetchPaymentStatus failed with HTTP ${res.status}`);
+    if (!res.ok) throw await parseProviderHttpError(res, 'razorpay', 'Razorpay', 'fetchPaymentStatus');
     const data = (await res.json()) as {
       status: string;
       amount: number;
@@ -214,7 +199,7 @@ export class RazorpayAdapter implements PaymentProviderAdapter {
         }),
       }
     );
-    if (!res.ok) throw new Error(`Razorpay refundPayment failed with HTTP ${res.status}`);
+    if (!res.ok) throw await parseProviderHttpError(res, 'razorpay', 'Razorpay', 'refundPayment');
     const data = (await res.json()) as { id: string; status: string };
     return { providerRefundId: data.id, status: data.status };
   }

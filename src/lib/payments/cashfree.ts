@@ -5,6 +5,7 @@
  */
 
 import {
+  parseProviderHttpError,
   verifyCashfreeSignature,
   type PaymentProviderAdapter,
 } from './adapter';
@@ -85,7 +86,7 @@ export class CashfreeAdapter implements PaymentProviderAdapter {
         ...(input.returnUrl ? { link_meta: { return_url: input.returnUrl } } : {}),
       }),
     });
-    if (!res.ok) throw new Error(`Cashfree createPaymentLink failed with HTTP ${res.status}`);
+    if (!res.ok) throw await parseProviderHttpError(res, 'cashfree', 'Cashfree', 'createPaymentLink');
     const data = (await res.json()) as {
       link_id: string;
       link_url: string;
@@ -110,7 +111,7 @@ export class CashfreeAdapter implements PaymentProviderAdapter {
       `${this.baseUrl}/links/${encodeURIComponent(linkId)}`,
       { headers: this.headers() }
     );
-    if (!res.ok) throw new Error(`Cashfree fetchPaymentLinkStatus failed with HTTP ${res.status}`);
+    if (!res.ok) throw await parseProviderHttpError(res, 'cashfree', 'Cashfree', 'fetchPaymentLinkStatus');
     const data = (await res.json()) as {
       link_id: string;
       link_status: string;
@@ -123,5 +124,15 @@ export class CashfreeAdapter implements PaymentProviderAdapter {
       currency: data.link_currency,
       referenceId: data.link_id,
     };
+  }
+
+  async cancelPaymentLink(linkId: string): Promise<{ status: string }> {
+    const res = await this.fetchImpl(
+      `${this.baseUrl}/links/${encodeURIComponent(linkId)}/cancel`,
+      { method: 'POST', headers: this.headers() }
+    );
+    if (!res.ok) throw await parseProviderHttpError(res, 'cashfree', 'Cashfree', 'cancelPaymentLink');
+    const data = (await res.json().catch(() => ({}))) as { link_status?: string };
+    return { status: data.link_status ?? 'CANCELLED' };
   }
 }

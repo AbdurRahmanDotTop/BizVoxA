@@ -12,7 +12,7 @@
  */
 
 import crypto from 'node:crypto';
-import type { PaymentProvider, PaymentStatus } from './adapter';
+import { ProviderHttpError, type PaymentProvider, type PaymentStatus } from './adapter';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import {
   PayGlocalAdapter,
@@ -732,19 +732,28 @@ export async function createRealCheckoutSession(params: {
   } catch (err) {
     if (err instanceof GatewayDiagnosticError) throw err;
     const rawMsg = err instanceof Error ? err.message : 'Unknown gateway error';
-    const isStripeErr = err instanceof StripeApiError;
+    const isProviderErr = err instanceof ProviderHttpError;
     const isCrossBorder = /cross[- ]border/i.test(rawMsg);
+    const isCurrencyNotEnabled =
+      isCrossBorder ||
+      /currency\s+[a-z]{3}\s+is not enabled|currency not enabled|currency not supported|unsupported.*curr|invalid.*currency/i.test(rawMsg);
     const isNoPaymentMethods = /no valid payment method types|activated payment methods/i.test(rawMsg);
     const isChargesDisabled = /charges_enabled|account cannot currently make live charges|cannot accept payments/i.test(rawMsg);
     const isAuth =
-      (isStripeErr && (err.httpStatus === 401 || err.httpStatus === 403)) ||
+      (isProviderErr && (err.httpStatus === 401 || err.httpStatus === 403)) ||
       /HTTP 401|HTTP 403|unauthor|authenticat|invalid.*key|signature/i.test(rawMsg);
-    const isCurrency = isCrossBorder || /currency|unsupported.*curr/i.test(rawMsg);
 
-    if (isCrossBorder) {
+    if (isCurrencyNotEnabled) {
+      const cur = params.currency.toUpperCase();
+      const switchHint =
+        cur !== 'INR' && ['cashfree', 'razorpay', 'payu', 'stripe'].includes(conn.provider)
+          ? ` Switch currency to INR (if domestic payments are active) or choose another payment method (e.g. UPI / QR or Bank Transfer).`
+          : ` Please choose another payment method.`;
       throw new GatewayDiagnosticError(
         'CURRENCY_UNSUPPORTED',
-        `${spec.name} is not enabled for cross-border ${params.currency.toUpperCase()} payments on this account yet. Try switching currency or choosing another payment method (e.g. UPI / QR or Bank Transfer).`,
+        isCrossBorder
+          ? `${spec.name} is not enabled for cross-border ${cur} payments on this account yet.${switchHint}`
+          : `${spec.name} does not have ${cur} enabled on this merchant account.${switchHint}`,
         rawMsg,
         422,
         false
@@ -759,25 +768,24 @@ export async function createRealCheckoutSession(params: {
         false
       );
     }
-    if (isStripeErr && err.httpStatus === 400) {
+    if (isProviderErr && err.httpStatus === 400) {
+      const detail = err.providerMessage ? ` (${err.providerMessage})` : '';
       throw new GatewayDiagnosticError(
         'CONFIGURATION_INVALID',
-        `${spec.name} could not create a checkout session for ${params.currency.toUpperCase()}. Please verify the account settings or choose another payment method.`,
+        `${spec.name} rejected the checkout request for ${params.currency.toUpperCase()}${detail}. Please verify currency/account settings or choose another payment method.`,
         rawMsg,
         422,
         false
       );
     }
     throw new GatewayDiagnosticError(
-      isAuth ? 'AUTH_FAILED' : isCurrency ? 'CURRENCY_UNSUPPORTED' : 'SESSION_FAILED',
+      isAuth ? 'AUTH_FAILED' : 'SESSION_FAILED',
       isAuth
         ? `${spec.name} rejected the merchant credentials configured by the administrator. Please select another payment method or contact Support@BizVoxa.Top.`
-        : isCurrency
-          ? `${spec.name} does not support ${params.currency} for this merchant account. Try switching currency or choosing another method.`
-          : `Could not start ${spec.name} checkout right now. Please retry or choose another payment method.`,
+        : `Could not start ${spec.name} checkout right now. Please retry or choose another payment method.`,
       rawMsg,
-      isAuth ? 502 : isCurrency ? 422 : 502,
-      !isAuth && !isCurrency
+      isAuth ? 502 : 502,
+      !isAuth
     );
   }
 }
@@ -1112,7 +1120,10 @@ export async function testGatewayConnection(
         ok: true,
         code: webhookConfigured ? 'OPERATIONAL' : 'CONNECTED_NO_WEBHOOK',
         summary: `Cashfree ${conn.environment} API authenticated (probe HTTP ${res.status}).`,
-        details: validation.warnings,
+        details: [
+          'Cashfree accounts enable INR by default; international currencies (e.g. USD/EUR/GBP) require International Payments activation in Cashfree Dashboard.',
+          ...validation.warnings,
+        ],
         environment: conn.environment,
         webhookConfigured,
         latencyMs: Date.now() - started,

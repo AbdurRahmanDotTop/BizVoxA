@@ -13,7 +13,7 @@
  */
 
 import crypto from 'node:crypto';
-import type { PaymentProviderAdapter } from './adapter';
+import { ProviderHttpError, type PaymentProviderAdapter } from './adapter';
 
 export interface StripeCredentials {
   secretKey: string;
@@ -21,15 +21,15 @@ export interface StripeCredentials {
   environment: 'sandbox' | 'live';
 }
 
-export class StripeApiError extends Error {
+export class StripeApiError extends ProviderHttpError {
   constructor(
-    public readonly httpStatus: number,
+    httpStatus: number,
     message: string,
     public readonly stripeType?: string,
     public readonly stripeCode?: string,
     public readonly stripeParam?: string
   ) {
-    super(message);
+    super('stripe', httpStatus, message, stripeCode, stripeType);
     this.name = 'StripeApiError';
   }
 }

@@ -47,6 +47,65 @@ export interface PaymentProviderAdapter {
   verifyWebhookSignature(rawBody: string, signature: string, webhookSecret: string, timestamp?: string): boolean;
 }
 
+/**
+ * Shared structured HTTP error thrown by all online payment adapters so
+ * real provider error messages (`Currency USD is not enabled`, cross-border
+ * restrictions, invalid params, auth errors) are never swallowed into generic 502s.
+ * NEVER include secret keys or auth headers in `message`.
+ */
+export class ProviderHttpError extends Error {
+  constructor(
+    public readonly provider: PaymentProvider,
+    public readonly httpStatus: number,
+    message: string,
+    public readonly providerCode?: string,
+    public readonly providerType?: string,
+    public readonly providerMessage?: string
+  ) {
+    super(message);
+    this.name = 'ProviderHttpError';
+  }
+}
+
+export async function parseProviderHttpError(
+  res: Response,
+  provider: PaymentProvider,
+  label: string,
+  action: string
+): Promise<ProviderHttpError> {
+  const raw = await res.text().catch(() => '');
+  let msg = '';
+  let code: string | undefined;
+  let type: string | undefined;
+  try {
+    const j = JSON.parse(raw) as {
+      message?: string;
+      detailedMessage?: string;
+      code?: string;
+      type?: string;
+      status?: string;
+      error?: string | { message?: string; description?: string; code?: string; type?: string };
+      error_description?: string;
+    };
+    if (j.error && typeof j.error === 'object') {
+      msg = j.error.message || j.error.description || '';
+      code = j.error.code;
+      type = j.error.type;
+    } else {
+      msg = j.detailedMessage || j.message || j.error_description || (typeof j.error === 'string' ? j.error : '') || j.status || '';
+      code = j.code;
+      type = j.type;
+    }
+  } catch {
+    msg = raw.slice(0, 200);
+  }
+  const cleanMsg = msg.replace(/\s+/g, ' ').trim().slice(0, 280);
+  const full = cleanMsg
+    ? `${label} ${action} failed (HTTP ${res.status}): ${cleanMsg}`
+    : `${label} ${action} failed with HTTP ${res.status}`;
+  return new ProviderHttpError(provider, res.status, full, code, type, cleanMsg || undefined);
+}
+
 /** Timing-safe HMAC-SHA256 hex verifier (Razorpay X-Razorpay-Signature). */
 export function verifyHmacHexSignature(
   rawBody: string,

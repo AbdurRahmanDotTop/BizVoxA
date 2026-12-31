@@ -11,6 +11,7 @@
 
 import crypto from 'node:crypto';
 import {
+  parseProviderHttpError,
   verifyHmacHexSignature,
   type PaymentProviderAdapter,
 } from './adapter';
@@ -192,7 +193,7 @@ export class PayUAdapter implements PaymentProviderAdapter {
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
       body: body.toString(),
     });
-    if (!res.ok) throw new Error(`PayU verify_payment failed with HTTP ${res.status}`);
+    if (!res.ok) throw await parseProviderHttpError(res, 'payu', 'PayU', 'verify_payment');
     const data = (await res.json()) as {
       status: number;
       transaction_details?: Record<string, { status?: string; amt?: string; txnid?: string; mihpayid?: string }>;
