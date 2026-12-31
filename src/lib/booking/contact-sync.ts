@@ -16,6 +16,7 @@ export interface SyncBookingContactInput {
   name: string;
   phoneE164: string;
   email?: string | null;
+  company?: string | null;
   bookingKind?: string | null;
   meetingType?: string | null;
 }
@@ -74,14 +75,15 @@ export async function syncBookingContact(input: SyncBookingContactInput): Promis
     const ownerUserId = account.owner_user_id;
     const phoneDigits = input.phoneE164.replace(/\D/g, '');
     const cleanEmail = input.email?.trim().toLowerCase() || null;
+    const cleanCompany = input.company?.trim().slice(0, 160) || null;
     const cleanName = input.name.trim().slice(0, 160);
 
     // 1. Match existing contact by phone_normalized first (authoritative DB unique key)
-    let existing: { id: string; name: string | null; email: string | null } | null = null;
+    let existing: { id: string; name: string | null; email: string | null; company: string | null } | null = null;
     if (phoneDigits) {
       const { data } = await admin
         .from('contacts')
-        .select('id, name, email')
+        .select('id, name, email, company')
         .eq('account_id', legacyAccountId)
         .eq('phone_normalized', phoneDigits)
         .maybeSingle();
@@ -92,7 +94,7 @@ export async function syncBookingContact(input: SyncBookingContactInput): Promis
     if (!existing && cleanEmail) {
       const { data } = await admin
         .from('contacts')
-        .select('id, name, email')
+        .select('id, name, email, company')
         .eq('account_id', legacyAccountId)
         .ilike('email', cleanEmail)
         .limit(1)
@@ -112,6 +114,9 @@ export async function syncBookingContact(input: SyncBookingContactInput): Promis
       if (cleanEmail && (!existing.email || existing.email.toLowerCase() !== cleanEmail)) {
         patch.email = cleanEmail;
       }
+      if (cleanCompany && (!existing.company || existing.company !== cleanCompany)) {
+        patch.company = cleanCompany;
+      }
       await admin.from('contacts').update(patch).eq('id', existing.id).eq('account_id', legacyAccountId);
     } else {
       const { data: inserted, error: insErr } = await admin
@@ -122,6 +127,7 @@ export async function syncBookingContact(input: SyncBookingContactInput): Promis
           phone: input.phoneE164,
           name: cleanName,
           email: cleanEmail,
+          company: cleanCompany,
         })
         .select('id')
         .single();

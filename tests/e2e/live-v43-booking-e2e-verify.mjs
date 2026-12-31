@@ -242,6 +242,25 @@ try {
   console.log('PASS partial-day time-slot blocking hides slot');
 
   // 6. Full Public Appointment Booking -> Auto-Contact + Auto-Tags + Hides booked resource/staff
+  // Also enforce strictly 1 seat per public booking & ignore tampered ?quantity=12 on availability!
+  const multiSeatRes = await ctxA.request.post(`${BASE}/api/public/book/${slugA}`, {
+    data: {
+      serviceId: apptSvc.id,
+      resourceId: seatA.id,
+      staffId: staffAlpha.id,
+      customerName: 'Multi Seat Attempt',
+      customerPhone: '+919988776655',
+      customerEmail: 'ayesha.patient@example.com',
+      quantity: 2,
+      startsAtIso: availAfterBlock.slots[0].startsAtIso,
+    },
+  });
+  assert.equal(multiSeatRes.status(), 400, 'Public booking with quantity > 1 MUST return 400');
+
+  const tamperedAvail = await (await ctxA.request.get(`${BASE}/api/public/book/${slugA}/availability?serviceId=${apptSvc.id}&date=${nextMon}&quantity=12`)).json();
+  assert.equal(tamperedAvail.slots.length, 3, 'Availability must ignore tampered quantity=12 and compute for 1 seat');
+  console.log('PASS 1-seat-per-booking API guard & tampered availability query ignored');
+
   const book1Res = await ctxA.request.post(`${BASE}/api/public/book/${slugA}`, {
     data: {
       serviceId: apptSvc.id,
@@ -250,6 +269,7 @@ try {
       customerName: 'Ayesha Patient',
       customerPhone: '+919988776655',
       customerEmail: 'ayesha.patient@example.com',
+      company: 'Acme Dental Care',
       notes: 'First visit',
       startsAtIso: availAfterBlock.slots[0].startsAtIso, // 09:00 IST
     },
@@ -284,6 +304,20 @@ try {
   const tagNames = (cTags ?? []).map((r) => r.tags?.name).filter(Boolean);
   assert(tagNames.includes('Booking') && tagNames.includes('Appointment') && tagNames.includes('Meeting'), `Expected Booking+Appointment+Meeting tags, got ${tagNames.join(',')}`);
   console.log('PASS contact deduplicating upsert & auto-tagging:', tagNames.join(', '));
+
+  // Verify returning-customer phone lookup (Tenant A finds, Tenant B gets found:false!)
+  const lookupARes = await ctxA.request.get(`${BASE}/api/public/book/${slugA}/contact-lookup?phone=%2B919988776655`);
+  assert.equal(lookupARes.status(), 200);
+  const lookupA = await lookupARes.json();
+  assert.equal(lookupA.found, true);
+  assert.equal(lookupA.contact.name, 'Ayesha Patient');
+  assert.equal(lookupA.contact.email, 'ayesha.patient@example.com');
+  assert.equal(lookupA.contact.company, 'Acme Dental Care');
+  assert(!('id' in lookupA.contact), 'Contact lookup must NOT leak internal IDs');
+
+  const lookupB = await (await ctxB.request.get(`${BASE}/api/public/book/${slugB}/contact-lookup?phone=%2B919988776655`)).json();
+  assert.equal(lookupB.found, false, 'Tenant B contact lookup must NEVER see Tenant A contact');
+  console.log('PASS phone contact lookup + cross-tenant isolation');
 
   // Verify holiday range overlap warning detects existing bookings!
   const rangeBlockRes = await ctxA.request.post(`${BASE}/api/v1/booking-schedules`, {
@@ -384,6 +418,41 @@ try {
   const pubPage = await pubCtx.newPage();
   await pubPage.goto(`${BASE}/book/${slugA}`, { waitUntil: 'networkidle' });
   await pubPage.waitForSelector('text=Email Address');
+
+  // Verify NO manual Seats / Quantity number input exists!
+  const numInputs = await pubPage.locator('input[type="number"]').count();
+  assert.equal(numInputs, 0, 'Booking form must NOT have a Seats/Quantity number input');
+
+  // Pick nextMon to verify visual 1-seat selector (booked Seat B shows Booked & disabled!)
+  await pubPage.fill('input[type="date"]', nextMon);
+  await pubPage.waitForSelector('text=Select 1 Available Seat / Room');
+
+  // Verify automatic returning-customer lookup & autofill in browser UI!
+  await pubPage.fill('input[type="tel"]', '+919988776655');
+  await pubPage.waitForSelector('text=Welcome back! Existing contact details autofilled', { timeout: 10000 });
+  const autofilledName = await pubPage.locator('input[placeholder="Your full name"]').inputValue();
+  const autofilledEmail = await pubPage.locator('input[type="email"]').inputValue();
+  const autofilledCompany = await pubPage.locator('input[placeholder*="Company name"]').inputValue();
+  assert.equal(autofilledName, 'Ayesha Patient');
+  assert.equal(autofilledEmail, 'ayesha.patient@example.com');
+  assert.equal(autofilledCompany, 'Acme Dental Care');
+
+  // Verify updating details reuses the same contact row (no duplicate!) via submit
+  await pubPage.fill('input[placeholder="Your full name"]', 'Ayesha K. Patient');
+  await pubPage.fill('input[placeholder*="Company name"]', 'Acme Wellness Clinic');
+  await pubPage.click('button[type="submit"]');
+  await pubPage.waitForSelector('text=confirmed!', { timeout: 10000 });
+
+  const { data: contactsAfterUpdate } = await admin
+    .from('contacts')
+    .select('id, name, company')
+    .eq('account_id', acctA)
+    .eq('phone_normalized', '919988776655');
+  assert.equal((contactsAfterUpdate ?? []).length, 1, 'Updating details on returning booking must NOT create duplicate contact');
+  assert.equal(contactsAfterUpdate[0].name, 'Ayesha K. Patient');
+  assert.equal(contactsAfterUpdate[0].company, 'Acme Wellness Clinic');
+  console.log('PASS UI: zero Seats input, visual 1-seat selector, phone autofill & contact update without duplicate');
+
   await checkA11yAndOverflow(pubPage, 'public-book-desktop');
 
   const mobCtx = await browser.newContext({ viewport: { width: 390, height: 844 } });

@@ -20,8 +20,8 @@ export async function GET(
   const serviceId = request.nextUrl.searchParams.get('serviceId') ?? '';
   const dateIso = request.nextUrl.searchParams.get('date') ?? '';
   const excludeBookingId = request.nextUrl.searchParams.get('excludeBookingId') ?? undefined;
-  const qtyRaw = Number(request.nextUrl.searchParams.get('quantity') ?? '1');
-  const quantity = Number.isFinite(qtyRaw) ? Math.max(1, Math.min(20, Math.round(qtyRaw))) : 1;
+  // Strictly 1 seat per public booking — ignore any multi-seat query param!
+  const quantity = 1;
 
   if (!z.string().uuid().safeParse(serviceId).success) {
     return NextResponse.json({ error: 'Valid serviceId is required.' }, { status: 400 });
@@ -89,6 +89,7 @@ export async function GET(
   return NextResponse.json({
     ...computed,
     timeZone: ctx.timeZone,
+    totalSeats: ctx.candidateResources.length,
     resources: ctx.candidateResources.map((r) => ({ id: r.id, name: r.name, kind: r.kind, capacity: r.capacity })),
     staff: ctx.candidateStaff.map((s) => ({ id: s.id, display_name: s.display_name, role_title: s.role_title ?? null })),
   });

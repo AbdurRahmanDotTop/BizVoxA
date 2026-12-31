@@ -22,9 +22,11 @@ const PublicBookSchema = z.object({
   customerName: z.string().trim().min(2, 'Full name is required (min 2 characters).').max(160),
   customerPhone: z.string().trim().min(7, 'Phone number is required.').max(24),
   customerEmail: z.string().trim().email('Please enter a valid email address.').max(160),
+  company: z.string().trim().max(160).optional(),
   notes: z.string().trim().max(500).optional(),
   startsAtIso: z.string().datetime(),
-  quantity: z.number().int().min(1).max(20).default(1),
+  // Strictly 1 seat per public booking — multi-seat payloads are rejected!
+  quantity: z.literal(1, { error: 'Each booking is limited to 1 seat.' }).default(1),
   idempotencyKey: z.string().trim().min(8).max(128).optional(),
 });
 
@@ -269,6 +271,7 @@ export async function POST(
     name: parsed.data.customerName,
     phoneE164,
     email: parsed.data.customerEmail,
+    company: parsed.data.company || null,
     bookingKind: (service as { booking_kind?: string }).booking_kind ?? 'appointment',
     meetingType: (service as { meeting_type?: string }).meeting_type ?? 'in_person',
   });
@@ -300,7 +303,7 @@ export async function POST(
     .single();
 
   if (error) {
-    if (error.code === '23P01') {
+    if (error.code === '23P01' || error.code === '40P01' || error.code === '40001') {
       const msg = error.message?.includes('staff')
         ? 'That staff member was just reserved for this slot. Please pick another time or staff member.'
         : 'That seat/time slot was just reserved. Please pick another slot.';

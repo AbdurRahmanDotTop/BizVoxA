@@ -191,7 +191,7 @@ export async function POST(request: NextRequest) {
       .single();
 
     if (error) {
-      if (error.code === '23P01') {
+      if (error.code === '23P01' || error.code === '40P01' || error.code === '40001') {
         const msg = error.message?.includes('staff')
           ? 'That staff member was just booked for this time slot. Please choose another slot or staff.'
           : 'That seat/time slot was just reserved. Please pick another slot.';

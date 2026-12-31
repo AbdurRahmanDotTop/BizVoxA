@@ -1,15 +1,20 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Armchair,
+  Building2,
   CalendarDays,
   CheckCircle2,
   Clock,
+  Loader2,
   Mail,
   MessageCircle,
+  Phone,
   RefreshCw,
   ShieldCheck,
+  Sparkles,
   UserCheck,
 } from 'lucide-react';
 import { useGlobalConfig } from './global-config-provider';
@@ -54,6 +59,7 @@ interface AvailabilityResponse {
   isWorkingDay: boolean;
   isHolidayBlocked: boolean;
   holidayReason: string | null;
+  totalSeats?: number;
   slots: SlotOption[];
   resources: LiveResource[];
   staff: LiveStaff[];
@@ -87,7 +93,6 @@ export function PublicBookingClient({ slug }: { slug: string }) {
 
   const [serviceId, setServiceId] = useState('');
   const [selectedDate, setSelectedDate] = useState(getDefaultDateIso);
-  const [quantity, setQuantity] = useState(1);
 
   const [availLoading, setAvailLoading] = useState(false);
   const [availability, setAvailability] = useState<AvailabilityResponse | null>(null);
@@ -96,10 +101,16 @@ export function PublicBookingClient({ slug }: { slug: string }) {
   const [selectedSlotIso, setSelectedSlotIso] = useState('');
   const [resourceId, setResourceId] = useState('');
   const [staffId, setStaffId] = useState('');
-  const [customerName, setCustomerName] = useState('');
+
+  // Customer details — phone triggers automatic lookup & autofill for returning customers
   const [customerPhone, setCustomerPhone] = useState('');
+  const [customerName, setCustomerName] = useState('');
   const [customerEmail, setCustomerEmail] = useState('');
+  const [customerCompany, setCustomerCompany] = useState('');
   const [notes, setNotes] = useState('');
+
+  const [lookupState, setLookupState] = useState<'idle' | 'loading' | 'found' | 'not_found'>('idle');
+  const lastLookupDigitsRef = useRef<string>('');
 
   const [message, setMessage] = useState<{
     kind: 'ok' | 'err';
@@ -159,7 +170,6 @@ export function PublicBookingClient({ slug }: { slug: string }) {
       const qs = new URLSearchParams({
         serviceId,
         date: selectedDate,
-        quantity: String(quantity),
       });
       const res = await fetch(`/api/public/book/${encodeURIComponent(slug)}/availability?${qs.toString()}`, {
         cache: 'no-store',
@@ -173,7 +183,11 @@ export function PublicBookingClient({ slug }: { slug: string }) {
       const data = (await res.json()) as AvailabilityResponse;
       setAvailability(data);
       if (data.slots.length > 0) {
-        setSelectedSlotIso(data.slots[0].startsAtIso);
+        const firstSlot = data.slots[0];
+        setSelectedSlotIso(firstSlot.startsAtIso);
+        if (firstSlot.availableResourceIds.length > 0) {
+          setResourceId(firstSlot.availableResourceIds[0]);
+        }
       }
     } catch {
       setAvailError('Network error while checking availability.');
@@ -181,28 +195,80 @@ export function PublicBookingClient({ slug }: { slug: string }) {
     } finally {
       setAvailLoading(false);
     }
-  }, [slug, serviceId, selectedDate, quantity]);
+  }, [slug, serviceId, selectedDate]);
 
   useEffect(() => {
     if (serviceId && selectedDate) {
       void fetchAvailability();
     }
-  }, [serviceId, selectedDate, quantity, fetchAvailability]);
+  }, [serviceId, selectedDate, fetchAvailability]);
+
+  // Automatic returning-customer lookup when phone number reaches >= 10 digits (debounced)
+  useEffect(() => {
+    const digits = customerPhone.replace(/\D/g, '');
+    if (digits.length < 10) {
+      lastLookupDigitsRef.current = '';
+      setLookupState('idle');
+      return;
+    }
+    if (digits === lastLookupDigitsRef.current) return;
+
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setLookupState('loading');
+      try {
+        const qs = new URLSearchParams({ phone: customerPhone.trim() });
+        const res = await fetch(`/api/public/book/${encodeURIComponent(slug)}/contact-lookup?${qs.toString()}`, {
+          cache: 'no-store',
+        });
+        if (cancelled) return;
+        lastLookupDigitsRef.current = digits;
+        if (!res.ok) {
+          setLookupState('idle');
+          return;
+        }
+        const data = (await res.json()) as {
+          found?: boolean;
+          contact?: { name?: string; email?: string; company?: string };
+        };
+        if (data.found && data.contact) {
+          if (data.contact.name) setCustomerName(data.contact.name);
+          if (data.contact.email) setCustomerEmail(data.contact.email);
+          if (data.contact.company) setCustomerCompany(data.contact.company);
+          setLookupState('found');
+        } else {
+          setLookupState('not_found');
+        }
+      } catch {
+        if (!cancelled) setLookupState('idle');
+      }
+    }, 400);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [customerPhone, slug]);
 
   const activeSlot = availability?.slots.find((s) => s.startsAtIso === selectedSlotIso) ?? null;
-  const availableResources = activeSlot
-    ? (availability?.resources ?? []).filter((r) => activeSlot.availableResourceIds.includes(r.id))
-    : [];
+  const allCandidateResources = availability?.resources ?? [];
+  const availableResourceIdSet = new Set(activeSlot?.availableResourceIds ?? []);
   const availableStaff = activeSlot
     ? (availability?.staff ?? []).filter((s) => activeSlot.availableStaffIds.includes(s.id))
     : [];
 
-  // Keep selected resource/staff valid when slot changes
+  // Keep selected seat strictly valid & auto-select first free seat when changing slot
   useEffect(() => {
     if (!activeSlot) return;
-    if (resourceId && !activeSlot.availableResourceIds.includes(resourceId)) setResourceId('');
+    if (allCandidateResources.length > 0) {
+      if (!resourceId || !activeSlot.availableResourceIds.includes(resourceId)) {
+        setResourceId(activeSlot.availableResourceIds[0] ?? '');
+      }
+    } else if (resourceId) {
+      setResourceId('');
+    }
     if (staffId && !activeSlot.availableStaffIds.includes(staffId)) setStaffId('');
-  }, [activeSlot, resourceId, staffId]);
+  }, [activeSlot, allCandidateResources.length, resourceId, staffId]);
 
   const cfg = business?.bookingConfig;
   const hasAppointments = services.some((s) => (s.booking_kind ?? 'appointment') === 'appointment');
@@ -217,6 +283,10 @@ export function PublicBookingClient({ slug }: { slug: string }) {
       setMessage({ kind: 'err', text: 'Please select an available time slot first.' });
       return;
     }
+    if (allCandidateResources.length > 0 && !resourceId) {
+      setMessage({ kind: 'err', text: 'Please select 1 available seat for this time slot.' });
+      return;
+    }
     setSubmitting(true);
     try {
       const res = await fetch(`/api/public/book/${encodeURIComponent(slug)}`, {
@@ -229,9 +299,10 @@ export function PublicBookingClient({ slug }: { slug: string }) {
           customerName,
           customerPhone,
           customerEmail,
+          company: customerCompany || undefined,
           notes: notes || undefined,
           startsAtIso: selectedSlotIso,
-          quantity,
+          quantity: 1,
         }),
       });
       const body = (await res.json().catch(() => ({}))) as {
@@ -239,6 +310,7 @@ export function PublicBookingClient({ slug }: { slug: string }) {
         confirmationMessage?: string;
         whatsappShareUrl?: string;
         notifications?: { email?: string; whatsapp?: string };
+        contactSync?: { created?: boolean };
         data?: {
           id: string;
           status: string;
@@ -325,8 +397,9 @@ export function PublicBookingClient({ slug }: { slug: string }) {
   }
 
   const selectedService = services.find((s) => s.id === serviceId);
-  const selectedResource = availableResources.find((r) => r.id === resourceId);
   const tzLabel = availability?.timeZone || business?.timezone || 'Asia/Kolkata';
+  const totalSeatsCount = allCandidateResources.length;
+  const freeSeatsCount = activeSlot ? activeSlot.availableResourceIds.length : totalSeatsCount;
 
   return (
     <form onSubmit={(e) => void handleSubmit(e)} className="grid gap-4 rounded-2xl border border-border bg-card p-5 shadow-sm sm:grid-cols-2 sm:p-6">
@@ -406,23 +479,23 @@ export function PublicBookingClient({ slug }: { slug: string }) {
         />
       </label>
 
+      {/* Read-only live Seat Availability summary (replaces manual Quantity input!) */}
       <div className="flex items-end gap-2">
-        <label className="flex-1 text-xs font-medium text-[#101828]">
-          Seats / Quantity
-          <input
-            type="number"
-            min={1}
-            max={selectedResource?.kind === 'capacity_pool' ? selectedResource.capacity : 20}
-            value={quantity}
-            onChange={(e) => setQuantity(Math.max(1, Number(e.target.value) || 1))}
-            className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
-          />
-        </label>
+        <div className="flex-1 rounded-md border border-border bg-muted/30 px-3 py-2">
+          <p className="text-[11px] font-medium text-[#475467]">Seat Limit (1 Seat / Booking)</p>
+          <p className="mt-0.5 text-sm font-semibold text-[#101828]">
+            {totalSeatsCount === 0
+              ? 'Standard slot'
+              : activeSlot
+                ? `${freeSeatsCount} of ${totalSeatsCount} available`
+                : `${totalSeatsCount} total seat${totalSeatsCount === 1 ? '' : 's'}`}
+          </p>
+        </div>
         <button
           type="button"
           onClick={() => void fetchAvailability()}
-          aria-label="Refresh available slots"
-          className="inline-flex h-[38px] items-center justify-center rounded-md border border-border bg-background px-3 text-xs font-semibold text-[#101828] hover:bg-muted"
+          aria-label="Refresh available slots and seats"
+          className="inline-flex h-[46px] items-center justify-center rounded-md border border-border bg-background px-3 text-xs font-semibold text-[#101828] hover:bg-muted"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${availLoading ? 'animate-spin' : ''}`} aria-hidden="true" />
         </button>
@@ -481,24 +554,55 @@ export function PublicBookingClient({ slug }: { slug: string }) {
         )}
       </div>
 
-      {/* Only resources FREE for the selected time slot */}
-      {availableResources.length > 0 && (
-        <label className="text-xs font-medium text-[#101828]">
-          Available Seat / Room
-          <select value={resourceId} onChange={(e) => setResourceId(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 text-sm">
-            <option value="">Any available ({availableResources.length} free)</option>
-            {availableResources.map((r) => (
-              <option key={r.id} value={r.id}>
-                {r.name} ({r.kind}{r.kind === 'capacity_pool' ? ` · cap ${r.capacity}` : ''})
-              </option>
-            ))}
-          </select>
-        </label>
+      {/* Visual Single-Seat Selector (Booked seats are automatically unavailable!) */}
+      {allCandidateResources.length > 0 && (
+        <div className="sm:col-span-2 rounded-xl border border-border bg-card p-3.5">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#101828]">
+              <Armchair className="h-3.5 w-3.5 text-[#006B5C]" aria-hidden="true" />
+              Select 1 Available Seat / Room *
+            </span>
+            <span className="text-[11px] text-[#475467]">
+              {activeSlot
+                ? `${freeSeatsCount} available · ${totalSeatsCount - freeSeatsCount} booked`
+                : 'Select a time slot first'}
+            </span>
+          </div>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4" role="radiogroup" aria-label="Select one available seat">
+            {allCandidateResources.map((r) => {
+              const isFree = activeSlot ? availableResourceIdSet.has(r.id) : false;
+              const isSelected = isFree && resourceId === r.id;
+              return (
+                <button
+                  key={r.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={isSelected}
+                  aria-disabled={!isFree}
+                  disabled={!isFree}
+                  onClick={() => { if (isFree) setResourceId(r.id); }}
+                  className={`flex flex-col items-start rounded-lg border px-3 py-2 text-left text-xs transition ${
+                    isSelected
+                      ? 'border-[#006B5C] bg-[#006B5C] text-white shadow-sm'
+                      : isFree
+                        ? 'border-border bg-background text-[#101828] hover:border-[#006B5C]'
+                        : 'cursor-not-allowed border-dashed border-border bg-muted/50 text-[#667085] opacity-75'
+                  }`}
+                >
+                  <span className="font-semibold">{r.name}</span>
+                  <span className={`mt-0.5 text-[10px] font-medium ${isSelected ? 'text-white/90' : isFree ? 'text-[#006B5C]' : 'text-[#912018]'}`}>
+                    {!activeSlot ? r.kind : isSelected ? 'Selected (1 seat)' : isFree ? 'Available' : 'Booked'}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
       )}
 
       {/* Only staff FREE for the selected time slot */}
       {availableStaff.length > 0 && (
-        <label className="text-xs font-medium text-[#101828]">
+        <label className="text-xs font-medium text-[#101828] sm:col-span-2">
           <span className="inline-flex items-center gap-1">
             <UserCheck className="h-3.5 w-3.5 text-[#006B5C]" aria-hidden="true" />
             Available Staff
@@ -514,23 +618,56 @@ export function PublicBookingClient({ slug }: { slug: string }) {
         </label>
       )}
 
-      {/* Mandatory Customer Details */}
+      {/* Phone FIRST so returning customers automatically autofill saved details */}
+      <div className="sm:col-span-2 space-y-1.5 border-t border-border pt-3">
+        <label className="block text-xs font-medium text-[#101828]">
+          <span className="inline-flex items-center gap-1">
+            <Phone className="h-3.5 w-3.5 text-[#006B5C]" aria-hidden="true" />
+            Phone / WhatsApp Number *
+            <span className="font-normal text-[#475467]">(enter number to autofill saved contact details)</span>
+          </span>
+          <input
+            required
+            minLength={7}
+            type="tel"
+            value={customerPhone}
+            onChange={(e) => setCustomerPhone(e.target.value)}
+            placeholder="+91 9876543210"
+            className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
+          />
+        </label>
+        {lookupState === 'loading' && (
+          <p className="inline-flex items-center gap-1.5 text-[11px] text-[#475467]" role="status">
+            <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />Checking saved contact details...
+          </p>
+        )}
+        {lookupState === 'found' && (
+          <p className="inline-flex items-center gap-1.5 rounded-md bg-[#E6F4EE] px-2.5 py-1 text-[11px] font-medium text-[#00473D]" role="status">
+            <Sparkles className="h-3 w-3 shrink-0" aria-hidden="true" />
+            Welcome back! Existing contact details autofilled — edit any field below to update your record.
+          </p>
+        )}
+      </div>
+
       <label className="text-xs font-medium text-[#101828]">
         Full Name *
         <input required minLength={2} value={customerName} onChange={(e) => setCustomerName(e.target.value)} placeholder="Your full name" className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 text-sm" />
       </label>
 
       <label className="text-xs font-medium text-[#101828]">
-        Phone / WhatsApp Number *
-        <input required minLength={7} type="tel" value={customerPhone} onChange={(e) => setCustomerPhone(e.target.value)} placeholder="+91 9876543210" className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 text-sm" />
+        <span className="inline-flex items-center gap-1">
+          <Mail className="h-3.5 w-3.5 text-[#006B5C]" aria-hidden="true" />
+          Email Address *
+        </span>
+        <input required type="email" value={customerEmail} onChange={(e) => setCustomerEmail(e.target.value)} placeholder="you@example.com" className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 text-sm" />
       </label>
 
       <label className="text-xs font-medium text-[#101828] sm:col-span-2">
         <span className="inline-flex items-center gap-1">
-          <Mail className="h-3.5 w-3.5 text-[#006B5C]" aria-hidden="true" />
-          Email Address * <span className="font-normal text-[#475467]">(confirmation details will be sent here)</span>
+          <Building2 className="h-3.5 w-3.5 text-[#006B5C]" aria-hidden="true" />
+          Company / Organization (optional)
         </span>
-        <input required type="email" value={customerEmail} onChange={(e) => setCustomerEmail(e.target.value)} placeholder="you@example.com" className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 text-sm" />
+        <input maxLength={160} value={customerCompany} onChange={(e) => setCustomerCompany(e.target.value)} placeholder="Company name (saved to contact profile)" className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 text-sm" />
       </label>
 
       <label className="text-xs font-medium text-[#101828] sm:col-span-2">
@@ -574,9 +711,13 @@ export function PublicBookingClient({ slug }: { slug: string }) {
       <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 pt-2">
         <span className="inline-flex items-center gap-1.5 text-xs text-[#005144]">
           <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-          Atomic PostgreSQL seat &amp; staff double-booking protection
+          1 seat per booking · atomic PostgreSQL double-booking guard
         </span>
-        <button type="submit" disabled={submitting || !selectedSlotIso} className="rounded-lg bg-[#006B5C] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#00584B] disabled:opacity-60">
+        <button
+          type="submit"
+          disabled={submitting || !selectedSlotIso || (allCandidateResources.length > 0 && !resourceId)}
+          className="rounded-lg bg-[#006B5C] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#00584B] disabled:opacity-60"
+        >
           {submitting ? 'Reserving...' : 'Confirm Booking'}
         </button>
       </div>

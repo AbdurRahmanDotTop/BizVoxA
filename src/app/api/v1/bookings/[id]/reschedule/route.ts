@@ -125,7 +125,7 @@ export async function POST(
       .single();
 
     if (updErr) {
-      if (updErr.code === '23P01') {
+      if (updErr.code === '23P01' || updErr.code === '40P01' || updErr.code === '40001') {
         return NextResponse.json({ error: 'Selected seat, room, or staff member was just booked. Please pick another slot.' }, { status: 409 });
       }
       return NextResponse.json({ error: 'Could not reschedule booking.' }, { status: 500 });
