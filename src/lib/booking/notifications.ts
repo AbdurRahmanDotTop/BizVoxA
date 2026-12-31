@@ -16,7 +16,7 @@ import { decrypt } from '@/lib/whatsapp/encryption';
 
 const META_GRAPH_VERSION = process.env.META_GRAPH_API_VERSION ?? 'v21.0';
 
-export type BookingNotificationEvent = 'created' | 'confirmed' | 'rescheduled' | 'cancelled';
+export type BookingNotificationEvent = 'created' | 'confirmed' | 'completed' | 'rescheduled' | 'cancelled';
 
 export interface BookingNotificationPayload {
   tenantId: string;
@@ -73,6 +73,14 @@ function eventCopy(event: BookingNotificationEvent, kindLabel: string): {
         badgeText: 'Confirmed',
         badgeTone: 'teal',
         waTitle: `${kindLabel} Confirmed`,
+      };
+    case 'completed':
+      return {
+        subjectPrefix: `${kindLabel} Completed`,
+        heading: `Your ${kindLabel.toLowerCase()} is completed`,
+        badgeText: 'Completed',
+        badgeTone: 'teal',
+        waTitle: `${kindLabel} Completed — Thank you!`,
       };
     case 'rescheduled':
       return {

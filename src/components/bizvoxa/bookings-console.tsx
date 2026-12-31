@@ -10,6 +10,7 @@ import {
   ExternalLink,
   Layers,
   Link2,
+  Loader2,
   MessageCircle,
   MessageSquareText,
   Pencil,
@@ -20,15 +21,18 @@ import {
   Users,
 } from 'lucide-react';
 import {
+  BookingActionPopup,
   BookingRescheduleModal,
   GoogleCalendarCard,
   StaffManagementCard,
   WorkingHoursAndHolidaysGrid,
+  type ActionPopupState,
   type GoogleCalendarStatus,
   type HolidayRow,
   type ScheduleRuleRow,
   type StaffRow,
 } from '@/components/bizvoxa/booking-schedule-panels';
+import { canTransitionBooking, type BookingStatus } from '@/lib/booking/engine';
 import { StatusBadge } from '@/components/bizvoxa/status-badge';
 import { useGlobalConfig } from '@/components/bizvoxa/global-config-provider';
 import { CurrencySelector } from '@/components/bizvoxa/currency-selector';
@@ -124,7 +128,56 @@ export function BookingsConsole() {
   const [loading, setLoading] = useState(true);
   const [kindFilter, setKindFilter] = useState<'all' | BookingKind>('all');
 
-  const { busyKey, isBusy, feedback, setFeedback, clearFeedback, runAction } = useAdminAction();
+  const { busyKey, isBusy, feedback, setFeedback, clearFeedback, runAction: baseRunAction } = useAdminAction();
+  const [actionPopup, setActionPopup] = useState<ActionPopupState | null>(null);
+
+  const runAction = useCallback(
+    async <T,>(
+      key: string,
+      loadingText: string,
+      fn: () => Promise<T>,
+      successText?: string | ((result: T) => string)
+    ): Promise<T | null> => {
+      setActionPopup({
+        phase: 'processing',
+        title: 'Processing Action...',
+        message: loadingText,
+      });
+      let capturedError: string | null = null;
+      const result = await baseRunAction(
+        key,
+        loadingText,
+        async () => {
+          try {
+            return await fn();
+          } catch (err) {
+            capturedError = err instanceof Error ? err.message : 'Request failed. Please try again.';
+            throw err;
+          }
+        },
+        successText
+      );
+      if (result === null) {
+        setActionPopup({
+          phase: 'error',
+          title: 'Action Failed',
+          message: capturedError ?? 'Something went wrong. Please retry.',
+        });
+      } else {
+        const msg =
+          typeof successText === 'function'
+            ? successText(result)
+            : successText ?? 'Action completed successfully.';
+        setActionPopup({
+          phase: 'success',
+          title: 'Success',
+          message: msg,
+        });
+      }
+      return result;
+    },
+    [baseRunAction]
+  );
 
   // Create Service state
   const [serviceName, setServiceName] = useState('');
@@ -454,21 +507,71 @@ export function BookingsConsole() {
     if (ok) setConfirmDeleteRes(null);
   }
 
-  async function handleTransition(id: string, toStatus: string) {
-    await runAction(
-      `bk:${id}:${toStatus}`,
-      `Updating booking to ${toStatus}...`,
+  async function handleTransition(booking: BookingRow, toStatus: BookingStatus) {
+    const verb =
+      toStatus === 'confirmed'
+        ? { prog: 'Confirming', done: 'Confirmed' }
+        : toStatus === 'checked_in'
+          ? { prog: 'Checking in', done: 'Checked in' }
+          : toStatus === 'completed'
+            ? { prog: 'Completing', done: 'Completed' }
+            : toStatus === 'cancelled'
+              ? { prog: 'Cancelling', done: 'Cancelled' }
+              : { prog: 'Updating', done: toStatus };
+
+    setActionPopup({
+      phase: 'processing',
+      title: `${verb.prog} Booking...`,
+      message: `${verb.prog} ${booking.customer_name}'s booking and updating status...`,
+    });
+
+    let capturedError: string | null = null;
+    let deliveryDetails: string[] = [];
+    const result = await baseRunAction(
+      `bk:${booking.id}:${toStatus}`,
+      `${verb.prog} ${booking.customer_name}...`,
       async () => {
-        const res = await fetch(`/api/v1/bookings/${id}/transition`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ toStatus }),
-        });
-        await readApiJson(res, 'Transition rejected');
-        await fetchAll();
+        try {
+          const res = await fetch(`/api/v1/bookings/${booking.id}/transition`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ toStatus }),
+          });
+          const body = (await readApiJson(res, 'Status update rejected')) as {
+            notifications?: { email?: string; whatsapp?: string };
+            calendarSync?: { status?: string };
+          };
+          const details: string[] = [`Status: ${toStatus.replace('_', ' ')}`];
+          if (body.notifications?.email) details.push(`Email: ${body.notifications.email}`);
+          if (body.notifications?.whatsapp) details.push(`WhatsApp: ${body.notifications.whatsapp}`);
+          if (body.calendarSync?.status && body.calendarSync.status !== 'not_connected') {
+            details.push(`GCal: ${body.calendarSync.status}`);
+          }
+          deliveryDetails = details;
+          await fetchAll();
+          return true;
+        } catch (err) {
+          capturedError = err instanceof Error ? err.message : 'Status update failed.';
+          throw err;
+        }
       },
-      `Booking updated to ${toStatus}.`
+      `${booking.customer_name}'s booking marked as ${verb.done}.`
     );
+
+    if (result === null) {
+      setActionPopup({
+        phase: 'error',
+        title: `Could Not Update Booking`,
+        message: capturedError ?? 'Status transition failed.',
+      });
+    } else {
+      setActionPopup({
+        phase: 'success',
+        title: `Booking ${verb.done}`,
+        message: `${booking.customer_name}'s booking status is now ${verb.done}.`,
+        details: deliveryDetails,
+      });
+    }
   }
 
   async function handleRescheduleSubmit(payload: {
@@ -1105,11 +1208,27 @@ export function BookingsConsole() {
                       </td>
                       <td className="py-2.5 pr-4 font-mono text-xs text-foreground">{startsLabel}</td>
                       <td className="py-2.5 pr-4">
-                        <p className="font-mono text-xs text-foreground">{b.status}</p>
+                        <span
+                          className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-semibold capitalize ${
+                            b.status === 'completed'
+                              ? 'bg-[#E6F4EE] text-[#00473D]'
+                              : b.status === 'confirmed'
+                                ? 'bg-[#EBF1FF] text-[#1D4ED8]'
+                                : b.status === 'checked_in'
+                                  ? 'bg-[#EEF2FF] text-[#3730A3]'
+                                  : b.status === 'cancelled' || b.status === 'payment_failed' || b.status === 'no_show'
+                                    ? 'bg-[#FFEDE9] text-[#5D1807]'
+                                    : b.status === 'hold' || b.status === 'pending_payment'
+                                      ? 'bg-[#FEF3C7] text-[#78350F]'
+                                      : 'bg-muted text-muted-foreground'
+                          }`}
+                        >
+                          {b.status.replace(/_/g, ' ')}
+                        </span>
                         {b.calendar_sync_status && b.calendar_sync_status !== 'not_connected' && (
                           <span
                             title={b.calendar_sync_error ?? undefined}
-                            className={`mt-0.5 inline-flex rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                            className={`mt-1 block w-fit rounded px-1.5 py-0.5 text-[10px] font-semibold ${
                               b.calendar_sync_status === 'synced'
                                 ? 'bg-[#E6F4EE] text-[#00473D]'
                                 : b.calendar_sync_status === 'error'
@@ -1134,7 +1253,7 @@ export function BookingsConsole() {
                           >
                             <MessageCircle className="h-3 w-3" aria-hidden="true" />WhatsApp
                           </a>
-                          {!['cancelled', 'expired', 'completed', 'refunded'].includes(b.status) && (
+                          {!['cancelled', 'expired', 'completed', 'checked_in', 'refunded'].includes(b.status) && (
                             <button
                               type="button"
                               disabled={isBusy}
@@ -1144,9 +1263,54 @@ export function BookingsConsole() {
                               Reschedule
                             </button>
                           )}
-                          <button type="button" disabled={isBusy} onClick={() => void handleTransition(b.id, 'confirmed')} className="rounded border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-60">Confirm</button>
-                          <button type="button" disabled={isBusy} onClick={() => void handleTransition(b.id, 'checked_in')} className="rounded border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-60">Check in</button>
-                          <button type="button" disabled={isBusy} onClick={() => void handleTransition(b.id, 'cancelled')} className="rounded border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-60">Cancel</button>
+                          {b.status !== 'confirmed' && canTransitionBooking(b.status as BookingStatus, 'confirmed') && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleTransition(b, 'confirmed')}
+                              className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-60"
+                            >
+                              {busyKey === `bk:${b.id}:confirmed` && <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />}
+                              {busyKey === `bk:${b.id}:confirmed` ? 'Confirming...' : 'Confirm'}
+                            </button>
+                          )}
+                          {b.status !== 'checked_in' && canTransitionBooking(b.status as BookingStatus, 'checked_in') && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleTransition(b, 'checked_in')}
+                              className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-60"
+                            >
+                              {busyKey === `bk:${b.id}:checked_in` && <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />}
+                              {busyKey === `bk:${b.id}:checked_in` ? 'Checking in...' : 'Check in'}
+                            </button>
+                          )}
+                          {b.status !== 'completed' && canTransitionBooking(b.status as BookingStatus, 'completed') && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleTransition(b, 'completed')}
+                              className="inline-flex items-center gap-1 rounded bg-[#006B5C] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[#00584B] disabled:opacity-60"
+                            >
+                              {busyKey === `bk:${b.id}:completed` ? (
+                                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                              ) : (
+                                <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                              )}
+                              {busyKey === `bk:${b.id}:completed` ? 'Completing...' : 'Complete'}
+                            </button>
+                          )}
+                          {b.status !== 'cancelled' && canTransitionBooking(b.status as BookingStatus, 'cancelled') && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleTransition(b, 'cancelled')}
+                              className="inline-flex items-center gap-1 rounded border border-[#BA1A1A]/40 px-2 py-1 text-xs text-[#BA1A1A] hover:bg-[#FFEDE9] disabled:opacity-60"
+                            >
+                              {busyKey === `bk:${b.id}:cancelled` && <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />}
+                              {busyKey === `bk:${b.id}:cancelled` ? 'Cancelling...' : 'Cancel'}
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -1179,6 +1343,8 @@ export function BookingsConsole() {
         onClose={() => setRescheduleTarget(null)}
         onSubmit={handleRescheduleSubmit}
       />
+
+      <BookingActionPopup state={actionPopup} onClose={() => setActionPopup(null)} />
 
       {/* Meta WhatsApp Flows Validator */}
       <section className="rounded-xl border border-border bg-card p-6">

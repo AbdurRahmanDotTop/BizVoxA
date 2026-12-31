@@ -412,6 +412,22 @@ try {
   await pageA.waitForSelector('text=Google Calendar Sync');
   await pageA.waitForSelector('text=Staff Members (2)');
   await pageA.waitForSelector('text=Working Days & Hours (Mon–Sun)');
+
+  // Test Check in -> Complete + Processing/Status Popup Modal on a live confirmed booking (book2)!
+  const book2Row = pageA.locator('tbody tr', { hasText: 'Ayesha Patient' }).first();
+  await book2Row.getByRole('button', { name: 'Check in' }).click();
+  await pageA.waitForSelector('text=Booking Checked in', { timeout: 10000 });
+  await pageA.getByRole('button', { name: 'Done' }).click();
+  await book2Row.getByRole('button', { name: 'Complete' }).click();
+  await pageA.waitForSelector('text=Booking Completed', { timeout: 10000 });
+  await pageA.waitForSelector('text=Status: completed', { timeout: 5000 });
+  await pageA.getByRole('button', { name: 'Done' }).click();
+  // Verify completed row hides invalid transition buttons
+  assert.equal(await book2Row.getByRole('button', { name: 'Check in' }).count(), 0, 'Completed booking must not show Check in');
+  assert.equal(await book2Row.getByRole('button', { name: 'Complete' }).count(), 0, 'Completed booking must not show Complete');
+  assert.equal(await book2Row.getByRole('button', { name: 'Cancel' }).count(), 0, 'Completed booking must not show Cancel');
+  console.log('PASS UI: Check in -> Complete flow & Action Status Popup verified');
+
   await checkA11yAndOverflow(pageA, 'bookings-desktop');
 
   const pubCtx = await browser.newContext({ viewport: { width: 1366, height: 900 } });

@@ -2,10 +2,13 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import {
+  AlertCircle,
   AlertTriangle,
   CalendarCheck2,
   CalendarDays,
+  CheckCircle2,
   Clock,
+  Loader2,
   Pencil,
   RefreshCw,
   Trash2,
@@ -59,6 +62,78 @@ export interface HolidayConflictWarning {
   customer_name: string;
   starts_at: string;
   status: string;
+}
+
+export interface ActionPopupState {
+  phase: 'processing' | 'success' | 'error';
+  title: string;
+  message: string;
+  details?: string[];
+}
+
+export function BookingActionPopup({
+  state,
+  onClose,
+}: {
+  state: ActionPopupState | null;
+  onClose: () => void;
+}) {
+  if (!state) return null;
+  const isProcessing = state.phase === 'processing';
+  const isSuccess = state.phase === 'success';
+  return (
+    <AdminModal
+      open
+      onClose={isProcessing ? () => undefined : onClose}
+      title={state.title}
+      subtitle={isProcessing ? 'Please wait while we complete this request.' : isSuccess ? 'Action completed successfully.' : 'Please review the error details below.'}
+      size="sm"
+      busy={isProcessing}
+    >
+      <div className="space-y-4" role={state.phase === 'error' ? 'alert' : 'status'} aria-live="polite">
+        <div
+          className={`flex items-start gap-3 rounded-xl border p-4 text-sm ${
+            isProcessing
+              ? 'border-[#006B5C]/25 bg-[#E6F4EE]/50 text-[#00382E]'
+              : isSuccess
+                ? 'border-[#006B5C]/30 bg-[#E6F4EE] text-[#00382E]'
+                : 'border-[#F5B5A8] bg-[#FFEDE9] text-[#5D1807]'
+          }`}
+        >
+          {isProcessing ? (
+            <Loader2 className="mt-0.5 h-5 w-5 shrink-0 animate-spin text-[#006B5C]" aria-hidden="true" />
+          ) : isSuccess ? (
+            <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-[#006B5C]" aria-hidden="true" />
+          ) : (
+            <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-[#BA1A1A]" aria-hidden="true" />
+          )}
+          <div className="min-w-0 space-y-1.5">
+            <p className="font-semibold leading-snug">{state.message}</p>
+            {state.details && state.details.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-1 text-[11px]">
+                {state.details.map((d) => (
+                  <span key={d} className="rounded bg-white/85 px-2 py-0.5 font-mono text-[#101828]">
+                    {d}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+        {!isProcessing && (
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg bg-[#006B5C] px-4 py-2 text-xs font-semibold text-white hover:bg-[#00584B]"
+            >
+              {isSuccess ? 'Done' : 'Close'}
+            </button>
+          </div>
+        )}
+      </div>
+    </AdminModal>
+  );
 }
 
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];

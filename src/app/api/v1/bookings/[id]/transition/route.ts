@@ -91,10 +91,10 @@ export async function POST(
       metadata: { reason: parsed.data.reason ?? null },
     });
 
-    // Side effects for confirmed / cancelled transitions: Google Calendar sync + Email & WhatsApp
+    // Side effects for confirmed / completed / cancelled transitions: Google Calendar sync + Email & WhatsApp
     let calendarSync: unknown = null;
     let notifications: unknown = null;
-    if (toStatus === 'confirmed' || toStatus === 'cancelled') {
+    if (toStatus === 'confirmed' || toStatus === 'completed' || toStatus === 'cancelled') {
       const [{ data: svc }, { data: tenantRow }, { data: resRow }, { data: staffRow }] = await Promise.all([
         admin.from('booking_services').select('name, booking_kind, meeting_type').eq('id', booking.service_id).maybeSingle(),
         admin.from('tenants').select('name').eq('id', ctx.tenantId).maybeSingle(),
@@ -102,25 +102,34 @@ export async function POST(
         booking.staff_id ? admin.from('staff_members').select('display_name').eq('id', booking.staff_id).maybeSingle() : Promise.resolve({ data: null }),
       ]);
 
+      const notifEvent =
+        toStatus === 'cancelled'
+          ? 'cancelled'
+          : toStatus === 'completed'
+            ? 'completed'
+            : 'confirmed';
+
       [calendarSync, notifications] = await Promise.all([
-        syncBookingToGoogleCalendar({
-          tenantId: ctx.tenantId,
-          bookingId: booking.id,
-          action: toStatus === 'cancelled' ? 'delete' : 'upsert',
-          summary: `${svc?.name ?? 'Booking'} — ${booking.customer_name}`,
-          description: `Ref: ${booking.id.slice(0, 8).toUpperCase()}\nPhone: ${booking.customer_phone_e164}`,
-          startsAtIso: booking.starts_at,
-          endsAtIso: booking.ends_at,
-          timeZone: booking.tenant_timezone || 'Asia/Kolkata',
-          attendeeEmail: booking.customer_email,
-          attendeeName: booking.customer_name,
-          existingEventId: booking.external_calendar_event_id,
-        }),
+        toStatus === 'completed'
+          ? Promise.resolve({ status: 'kept' as const })
+          : syncBookingToGoogleCalendar({
+              tenantId: ctx.tenantId,
+              bookingId: booking.id,
+              action: toStatus === 'cancelled' ? 'delete' : 'upsert',
+              summary: `${svc?.name ?? 'Booking'} — ${booking.customer_name}`,
+              description: `Ref: ${booking.id.slice(0, 8).toUpperCase()}\nPhone: ${booking.customer_phone_e164}`,
+              startsAtIso: booking.starts_at,
+              endsAtIso: booking.ends_at,
+              timeZone: booking.tenant_timezone || 'Asia/Kolkata',
+              attendeeEmail: booking.customer_email,
+              attendeeName: booking.customer_name,
+              existingEventId: booking.external_calendar_event_id,
+            }),
         sendBookingNotifications({
           tenantId: ctx.tenantId,
           bookingId: booking.id,
           businessName: tenantRow?.name ?? 'BizVoxa',
-          event: toStatus === 'cancelled' ? 'cancelled' : 'confirmed',
+          event: notifEvent,
           bookingRef: booking.id.slice(0, 8).toUpperCase(),
           bookingKind: svc?.booking_kind ?? 'appointment',
           meetingType: svc?.meeting_type ?? 'in_person',
