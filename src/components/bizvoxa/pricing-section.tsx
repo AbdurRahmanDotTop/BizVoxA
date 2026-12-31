@@ -6,6 +6,12 @@ import { Check, Info } from 'lucide-react';
 import type { BizVoxaAddon, CmsPlan } from '@/lib/cms/catalog';
 import type { PassThroughDisclosure, PlanCode } from '@/lib/billing/entitlements';
 import type { LivePlanPriceEntry } from '@/lib/cms/live-pricing';
+import {
+  DEFAULT_PRICING_PAGE_CONTENT,
+  sanitizeCtaHref,
+  type PricingFeatureItem,
+  type PricingPageContent,
+} from '@/lib/cms/pricing-cms';
 import { useGlobalConfig } from './global-config-provider';
 import { CurrencySelector } from './currency-selector';
 
@@ -14,10 +20,16 @@ export function PricingSection({
   addons,
   passThroughDisclosures,
   comparisonRows,
+  pageContent,
   showFullComparison = true,
   hasLivePricing = false,
 }: {
-  plans: readonly (CmsPlan & {
+  plans: readonly (Omit<CmsPlan, 'code'> & {
+    code: string;
+    badge?: string;
+    ctaText?: string;
+    ctaHref?: string;
+    cardFeatures?: PricingFeatureItem[];
     monthlyLabel: string;
     annualLabel: string;
     pricesByCurrency?: Record<string, LivePlanPriceEntry>;
@@ -29,11 +41,13 @@ export function PricingSection({
     label: string;
     values: Record<PlanCode, string>;
   }[];
+  pageContent?: PricingPageContent;
   showFullComparison?: boolean;
   hasLivePricing?: boolean;
 }) {
   const [interval, setInterval] = useState<'monthly' | 'annual'>('monthly');
   const { selectedCurrency, pricingRules } = useGlobalConfig();
+  const copy = pageContent ?? DEFAULT_PRICING_PAGE_CONTENT;
 
   const resolvedHasLiveForCurrency = plans.some((p) => {
     const entry = p.pricesByCurrency?.[selectedCurrency];
@@ -43,6 +57,9 @@ export function PricingSection({
     return hasLivePricing && p.currency === selectedCurrency;
   });
 
+  const bannerLive = copy.bannerLiveText.replaceAll('{currency}', selectedCurrency);
+  const bannerPending = copy.bannerPendingText.replaceAll('{currency}', selectedCurrency);
+
   return (
     <div className="space-y-12">
       {/* Status Banner + Global Currency Switcher + Billing Toggle */}
@@ -50,12 +67,12 @@ export function PricingSection({
         {resolvedHasLiveForCurrency ? (
           <p className="inline-flex items-center gap-2 rounded-full border border-[#006B5C]/25 bg-[#E6F4EE] px-3.5 py-1.5 text-xs font-semibold text-[#00473D]">
             <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>Live owner-managed {selectedCurrency} pricing — pass-through fees billed separately.</span>
+            <span>{bannerLive}</span>
           </p>
         ) : (
           <p className="inline-flex items-center gap-2 rounded-full border border-[#9A4430]/25 bg-[#FFEDE9] px-3.5 py-1.5 text-xs font-semibold text-[#5D1807]">
             <Info className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>CMS-managed placeholders ({selectedCurrency}) — final rates awaiting owner approval.</span>
+            <span>{bannerPending}</span>
           </p>
         )}
 
@@ -97,13 +114,28 @@ export function PricingSection({
         </div>
       </div>
 
-      {/* All Plan Cards */}
+      {/* All Plan Cards — 100% Admin-Driven */}
       <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
         {plans.map((plan) => {
           const curEntry = plan.pricesByCurrency?.[selectedCurrency];
           const displayLabel = curEntry
-            ? (interval === 'monthly' ? curEntry.monthlyLabel : curEntry.annualLabel)
-            : (interval === 'monthly' ? plan.monthlyLabel : plan.annualLabel);
+            ? interval === 'monthly'
+              ? curEntry.monthlyLabel
+              : curEntry.annualLabel
+            : interval === 'monthly'
+              ? plan.monthlyLabel
+              : plan.annualLabel;
+          const badge = plan.badge ?? (plan.highlighted ? 'Popular tier' : '');
+          const visibleFeatures = plan.cardFeatures
+            ? [...plan.cardFeatures]
+                .filter((f) => f.visible && f.enabled)
+                .sort((a, b) => a.sortOrder - b.sortOrder)
+            : plan.quotas.map((q, idx) => ({ id: `${plan.code}-${idx}`, label: q, description: '' }));
+          const defaultHref = plan.isCustomQuote
+            ? '/contact'
+            : `/signup?plan=${encodeURIComponent(plan.code)}&interval=${encodeURIComponent(interval)}&currency=${encodeURIComponent(selectedCurrency)}`;
+          const href = sanitizeCtaHref(plan.ctaHref, defaultHref);
+          const ctaText = plan.ctaText || (plan.isCustomQuote ? 'Talk to Sales' : 'Get Started');
 
           return (
             <div
@@ -116,9 +148,9 @@ export function PricingSection({
             >
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-lg font-bold text-[#101828]">{plan.name}</h3>
-                {plan.highlighted && (
+                {badge && (
                   <span className="rounded-full bg-[#E6F4EE] px-2 py-0.5 text-[11px] font-semibold text-[#005144]">
-                    Popular tier
+                    {badge}
                   </span>
                 )}
               </div>
@@ -128,30 +160,31 @@ export function PricingSection({
               <p className="mt-4 font-mono text-sm font-semibold text-[#101828]">
                 {displayLabel}
               </p>
-              <p className="mt-1 text-[11px] text-[#667085]">{pricingRules.taxDisplayNote || plan.priceNote}</p>
+              <p className="mt-1 text-[11px] text-[#667085]">{plan.priceNote || pricingRules.taxDisplayNote}</p>
 
-            <ul className="mt-5 flex-1 space-y-2.5 text-xs text-[#182230]">
-              {plan.quotas.map((q) => (
-                <li key={q} className="flex items-start gap-2">
-                  <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#008673]" aria-hidden="true" />
-                  <span>{q}</span>
-                </li>
-              ))}
-            </ul>
+              <ul className="mt-5 flex-1 space-y-2.5 text-xs text-[#182230]">
+                {visibleFeatures.map((feat) => (
+                  <li key={feat.id} className="flex items-start gap-2" title={feat.description || undefined}>
+                    <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#008673]" aria-hidden="true" />
+                    <span>
+                      {feat.label}
+                      {feat.description ? (
+                        <span className="block text-[11px] text-[#667085]">{feat.description}</span>
+                      ) : null}
+                    </span>
+                  </li>
+                ))}
+              </ul>
 
               <Link
-                href={
-                  plan.isCustomQuote
-                    ? '/contact'
-                    : `/signup?plan=${encodeURIComponent(plan.code)}&interval=${encodeURIComponent(interval)}&currency=${encodeURIComponent(selectedCurrency)}`
-                }
+                href={href}
                 className={`mt-6 inline-flex items-center justify-center rounded-lg px-4 py-2 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#008673] ${
                   plan.highlighted
                     ? 'bg-[#006B5C] text-white hover:bg-[#00584B]'
                     : 'border border-border bg-card text-[#101828] hover:bg-muted'
                 }`}
               >
-                {plan.isCustomQuote ? 'Talk to Sales' : 'Get Started'}
+                {ctaText}
               </Link>
             </div>
           );
@@ -161,12 +194,8 @@ export function PricingSection({
       {/* Strictly Separated Third-Party Pass-Through vs BizVoxa Add-ons */}
       <div className="grid gap-6 lg:grid-cols-2">
         <section className="rounded-xl border border-border bg-card p-6">
-          <h3 className="text-base font-bold text-[#101828]">
-            Third-party pass-through costs (billed separately)
-          </h3>
-          <p className="mt-1 text-xs text-[#475467]">
-            These fees are paid directly to each provider under your own account and are not hidden inside BizVoxa subscriptions.
-          </p>
+          <h3 className="text-base font-bold text-[#101828]">{copy.passThroughTitle}</h3>
+          <p className="mt-1 text-xs text-[#475467]">{copy.passThroughSubtitle}</p>
           <ul className="mt-4 space-y-3 text-sm">
             {passThroughDisclosures.map((item) => (
               <li key={item.id} className="rounded-lg border border-border/70 bg-background p-3">
@@ -178,12 +207,8 @@ export function PricingSection({
         </section>
 
         <section className="rounded-xl border border-border bg-card p-6">
-          <h3 className="text-base font-bold text-[#101828]">
-            Optional BizVoxa add-ons
-          </h3>
-          <p className="mt-1 text-xs text-[#475467]">
-            Optional capacity packs offered by BizVoxa on top of your base workspace plan.
-          </p>
+          <h3 className="text-base font-bold text-[#101828]">{copy.addonsTitle}</h3>
+          <p className="mt-1 text-xs text-[#475467]">{copy.addonsSubtitle}</p>
           <ul className="mt-4 space-y-3 text-sm">
             {addons.map((addon) => (
               <li key={addon.id} className="rounded-lg border border-border/70 bg-background p-3">
@@ -199,7 +224,7 @@ export function PricingSection({
       </div>
 
       {/* Responsive Comparison Matrix */}
-      {showFullComparison && (
+      {showFullComparison && copy.showComparisonTable && (
         <section
           tabIndex={0}
           aria-label="Plan feature comparison table"
@@ -227,7 +252,7 @@ export function PricingSection({
                   </td>
                   {plans.map((p) => (
                     <td key={p.code} className="px-4 py-3 text-xs text-[#475467]">
-                      {row.values[p.code] ?? 'Configured in plan'}
+                      {row.values[p.code as PlanCode] ?? 'Configured in plan'}
                     </td>
                   ))}
                 </tr>

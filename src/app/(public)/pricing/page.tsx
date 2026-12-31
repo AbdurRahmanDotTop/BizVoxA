@@ -18,19 +18,16 @@ export const metadata: Metadata = {
 export default async function PricingPage() {
   const cookieStore = await cookies();
   const cms = await getLivePublicPricingPayload(cookieStore.get(CURRENCY_COOKIE_NAME)?.value);
-  const pricingFaqs = cms.faqs.filter((f) =>
-    ['meta-charges', 'byok-ai', 'payment-settlement', 'pricing-pending', 'free-tier-honesty'].includes(f.id)
-  );
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-12 sm:px-6 lg:px-8">
       <Breadcrumbs items={[{ label: 'Pricing' }]} />
       <div className="mb-10 max-w-3xl">
         <h1 className="text-3xl font-extrabold tracking-tight text-[#101828] sm:text-5xl">
-          Transparent workspace plans with separate pass-through fees
+          {cms.pageContent.heroTitle}
         </h1>
         <p className="mt-4 text-base leading-7 text-[#475467]">
-          Compare all five tiers below. Rates are managed live from the BizVoxa Super Admin Console; third-party Meta, AI, and payment-gateway charges are billed separately.
+          {cms.pageContent.heroSubtitle}
         </p>
       </div>
       <PricingSection
@@ -38,15 +35,18 @@ export default async function PricingPage() {
         addons={cms.addons}
         passThroughDisclosures={cms.passThroughDisclosures}
         comparisonRows={cms.comparisonRows}
+        pageContent={cms.pageContent}
         showFullComparison
         hasLivePricing={cms.hasLivePricing}
       />
-      <section className="mx-auto mt-16 max-w-4xl">
-        <h2 className="text-2xl font-bold text-[#101828]">Pricing FAQ</h2>
-        <div className="mt-5">
-          <FaqAccordion items={pricingFaqs} />
-        </div>
-      </section>
+      {cms.pricingFaqs.length > 0 && (
+        <section className="mx-auto mt-16 max-w-4xl">
+          <h2 className="text-2xl font-bold text-[#101828]">{cms.pageContent.faqSectionTitle}</h2>
+          <div className="mt-5">
+            <FaqAccordion items={cms.pricingFaqs} />
+          </div>
+        </section>
+      )}
     </div>
   );
 }

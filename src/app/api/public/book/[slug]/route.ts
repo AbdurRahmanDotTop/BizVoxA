@@ -4,6 +4,11 @@ import { z } from 'zod';
 import { createServiceClient } from '@/lib/supabase/service';
 import { normalizeToE164 } from '@/lib/crm/routing-and-export';
 import { computeBookingPayableMinor, generatePublicBookingToken } from '@/lib/booking/engine';
+import {
+  buildBookingConfirmationMessage,
+  buildWhatsAppShareUrl,
+  parseBookingPageConfig,
+} from '@/lib/booking/share';
 
 const PublicBookSchema = z.object({
   serviceId: z.string().uuid(),
@@ -48,10 +53,10 @@ export async function GET(
     return NextResponse.json({ found: false, error: 'Business booking page not found.' }, { status: 404 });
   }
 
-  const [servicesRes, resourcesRes, locationsRes] = await Promise.all([
+  const [servicesRes, resourcesRes, locationsRes, settingsRes, waRes] = await Promise.all([
     admin
       .from('booking_services')
-      .select('id, name, description, price_minor, currency, duration_minutes, payment_mode, deposit_value, meeting_type')
+      .select('id, name, description, price_minor, currency, duration_minutes, payment_mode, deposit_value, booking_kind, meeting_type')
       .eq('tenant_id', tenant.id)
       .eq('is_active', true)
       .order('created_at', { ascending: true }),
@@ -66,12 +71,47 @@ export async function GET(
       .select('id, name, address, timezone')
       .eq('tenant_id', tenant.id)
       .eq('is_active', true),
+    admin
+      .from('tenant_settings')
+      .select('booking_config, business_phone_e164, timezone')
+      .eq('tenant_id', tenant.id)
+      .maybeSingle(),
+    admin
+      .from('wa_connections')
+      .select('display_phone_number')
+      .eq('tenant_id', tenant.id)
+      .eq('status', 'connected')
+      .limit(1)
+      .maybeSingle(),
   ]);
+
+  const bookingConfig = parseBookingPageConfig(settingsRes.data?.booking_config);
+  const whatsappNumber =
+    bookingConfig.whatsappNumber ||
+    waRes.data?.display_phone_number ||
+    settingsRes.data?.business_phone_e164 ||
+    '';
+
+  const services = (servicesRes.data ?? []).filter((s) => {
+    const kind = (s as { booking_kind?: string }).booking_kind ?? 'appointment';
+    if (kind === 'meeting' && !bookingConfig.allowMeetings) return false;
+    if (kind === 'appointment' && !bookingConfig.allowAppointments) return false;
+    return true;
+  });
 
   return NextResponse.json({
     found: true,
-    business: { name: tenant.name, slug: tenant.slug },
-    services: servicesRes.data ?? [],
+    business: {
+      name: tenant.name,
+      slug: tenant.slug,
+      timezone: settingsRes.data?.timezone ?? 'Asia/Kolkata',
+      bookingConfig,
+      whatsappNumber,
+      waBookingUrl: whatsappNumber
+        ? buildWhatsAppShareUrl({ phone: whatsappNumber, message: 'BOOK' })
+        : null,
+    },
+    services,
     resources: resourcesRes.data ?? [],
     locations: locationsRes.data ?? [],
   });
@@ -98,7 +138,7 @@ export async function POST(
   const admin = createServiceClient();
   const { data: tenant } = await admin
     .from('tenants')
-    .select('id, slug, status')
+    .select('id, name, slug, status')
     .eq('slug', slug)
     .in('status', ['active', 'trialing'])
     .maybeSingle();
@@ -107,12 +147,16 @@ export async function POST(
     return NextResponse.json({ error: 'Business booking page not found.' }, { status: 404 });
   }
 
-  const { data: service } = await admin
-    .from('booking_services')
-    .select('id, price_minor, currency, duration_minutes, payment_mode, deposit_value, hold_ttl_minutes, is_active')
-    .eq('tenant_id', tenant.id)
-    .eq('id', parsed.data.serviceId)
-    .maybeSingle();
+  const [{ data: service }, { data: settingsRow }, { data: waRow }] = await Promise.all([
+    admin
+      .from('booking_services')
+      .select('id, name, booking_kind, meeting_type, price_minor, currency, duration_minutes, payment_mode, deposit_value, hold_ttl_minutes, is_active')
+      .eq('tenant_id', tenant.id)
+      .eq('id', parsed.data.serviceId)
+      .maybeSingle(),
+    admin.from('tenant_settings').select('booking_config, business_phone_e164').eq('tenant_id', tenant.id).maybeSingle(),
+    admin.from('wa_connections').select('display_phone_number').eq('tenant_id', tenant.id).eq('status', 'connected').limit(1).maybeSingle(),
+  ]);
 
   if (!service || !service.is_active) {
     return NextResponse.json({ error: 'Selected service is unavailable.' }, { status: 404 });
@@ -178,5 +222,38 @@ export async function POST(
     return NextResponse.json({ error: 'Could not create booking.' }, { status: 500 });
   }
 
-  return NextResponse.json({ ok: true, data: booking, publicToken: token }, { status: 201 });
+  const bookingConfig = parseBookingPageConfig(settingsRow?.booking_config);
+  const waNum = bookingConfig.whatsappNumber || waRow?.display_phone_number || settingsRow?.business_phone_e164 || '';
+  const startsAtLabel = new Date(parsed.data.startsAtIso).toLocaleString('en-IN', {
+    dateStyle: 'medium',
+    timeStyle: 'short',
+    timeZone: 'Asia/Kolkata',
+  }) + ' IST';
+  const confirmMsg = buildBookingConfirmationMessage({
+    businessName: tenant.name,
+    bookingRef: booking.id.slice(0, 8).toUpperCase(),
+    customerName: parsed.data.customerName,
+    serviceName: service.name,
+    bookingKind: (service as { booking_kind?: string }).booking_kind ?? 'appointment',
+    startsAtLabel,
+    status: booking.status,
+    amountLabel: payableMinor === 0 ? 'Free' : `${booking.currency} ${(payableMinor / 100).toFixed(2)}`,
+    customNote: bookingConfig.confirmationMessage,
+  });
+
+  return NextResponse.json(
+    {
+      ok: true,
+      data: {
+        ...booking,
+        service_name: service.name,
+        booking_kind: (service as { booking_kind?: string }).booking_kind ?? 'appointment',
+        meeting_type: (service as { meeting_type?: string }).meeting_type ?? 'in_person',
+      },
+      confirmationMessage: bookingConfig.confirmationMessage,
+      whatsappShareUrl: buildWhatsAppShareUrl({ phone: waNum || null, message: confirmMsg }),
+      publicToken: token,
+    },
+    { status: 201 }
+  );
 }

@@ -1,7 +1,8 @@
 /**
  * Live Multi-Currency CMS Pricing Loader (Single Source of Truth).
- * Merges live `public.plans`, `public.currencies`, `public.plan_prices`, and
- * `platform_settings['pricing.rules']` over static feature/FAQ copy.
+ * Merges live `public.plans`, `public.currencies`, `public.plan_prices`,
+ * `public.plan_features`, and `public.cms_entries` (`pricing`, `addon`, `faq`)
+ * so Super Admin has 100% CRUD control over EVERY element on `/pricing`.
  *
  * Strictly explicit pricing: NEVER silently displays an INR amount with a USD
  * symbol or auto-converts real charges. If a currency has no explicit price row
@@ -14,6 +15,17 @@ import {
   getPublicPricingPayload,
   type CmsPlan,
 } from '@/lib/cms/catalog';
+import {
+  AddonCmsSchema,
+  DEFAULT_PRICING_PAGE_CONTENT,
+  FaqCmsSchema,
+  PassThroughCmsSchema,
+  PlanCardCmsSchema,
+  PricingPageContentSchema,
+  sanitizeCtaHref,
+  type PricingFeatureItem,
+  type PricingPageContent,
+} from '@/lib/cms/pricing-cms';
 import {
   DEFAULT_PRICING_RULES,
   FALLBACK_CURRENCIES,
@@ -39,21 +51,29 @@ export interface LivePlanFeatureItem {
   limitValue: number | null;
 }
 
-export type LiveCmsPlan = CmsPlan & {
+export type LiveCmsPlan = Omit<CmsPlan, 'code'> & {
   id?: string;
+  code: string;
+  sortOrder: number;
+  badge: string;
+  ctaText: string;
+  ctaHref: string;
   monthlyLabel: string;
   annualLabel: string;
   pricesByCurrency: Record<string, LivePlanPriceEntry>;
+  cardFeatures: PricingFeatureItem[];
   liveFeatures?: LivePlanFeatureItem[];
 };
 
 export interface LivePublicPricingResult {
+  pageContent: PricingPageContent;
   plans: LiveCmsPlan[];
   addons: ReturnType<typeof getPublicPricingPayload>['addons'];
   passThroughDisclosures: ReturnType<typeof getPublicPricingPayload>['passThroughDisclosures'];
   comparisonRows: ReturnType<typeof getPublicPricingPayload>['comparisonRows'];
   services: ReturnType<typeof getPublicPricingPayload>['services'];
   faqs: ReturnType<typeof getPublicPricingPayload>['faqs'];
+  pricingFaqs: ReturnType<typeof getPublicPricingPayload>['faqs'];
   currencies: GlobalCurrency[];
   defaultCurrency: string;
   selectedCurrency: string;
@@ -68,15 +88,37 @@ function hasLiveSupabase(): boolean {
   return Boolean(url && serviceKey && !url.includes('placeholder.supabase.co'));
 }
 
+function fallbackFeaturesFromQuotas(code: string, quotas: readonly string[]): PricingFeatureItem[] {
+  return quotas.map((q, idx) => ({
+    id: `${code}-${idx + 1}`,
+    label: q,
+    description: '',
+    enabled: true,
+    visible: true,
+    sortOrder: idx + 1,
+    linkedFeatureKey: '',
+  }));
+}
+
 export async function getLivePublicPricingPayload(requestedCurrency?: string): Promise<LivePublicPricingResult> {
   const base = getPublicPricingPayload();
   const fallbackSelected = resolveActiveCurrency(requestedCurrency, FALLBACK_CURRENCIES, 'INR');
 
   if (!hasLiveSupabase()) {
+    const defaultPricingFaqs = base.faqs.filter((f) =>
+      ['meta-charges', 'byok-ai', 'payment-settlement', 'pricing-pending', 'free-tier-honesty'].includes(f.id)
+    );
     return {
       ...base,
-      plans: base.plans.map((p) => ({
+      pricingFaqs: defaultPricingFaqs,
+      pageContent: DEFAULT_PRICING_PAGE_CONTENT,
+      plans: base.plans.map((p, i) => ({
         ...p,
+        sortOrder: i + 1,
+        badge: p.highlighted ? 'Popular tier' : '',
+        ctaText: p.isCustomQuote ? 'Talk to Sales' : 'Get Started',
+        ctaHref: p.isCustomQuote ? '/contact' : '',
+        cardFeatures: fallbackFeaturesFromQuotas(p.code, p.quotas),
         pricesByCurrency: {
           [fallbackSelected]: {
             currencyCode: fallbackSelected,
@@ -98,7 +140,7 @@ export async function getLivePublicPricingPayload(requestedCurrency?: string): P
 
   try {
     const admin = createServiceClient();
-    const [curConfig, plansRes, pricesRes, planFeatRes, flagsRes] = await Promise.all([
+    const [curConfig, plansRes, pricesRes, planFeatRes, flagsRes, cmsRes] = await Promise.all([
       getGlobalCurrencyConfig(),
       admin
         .from('plans')
@@ -116,6 +158,19 @@ export async function getLivePublicPricingPayload(requestedCurrency?: string): P
       admin
         .from('feature_flags')
         .select('key, description'),
+      (async () => {
+        try {
+          const r = await admin
+            .from('cms_entries')
+            .select('namespace, entry_key, payload, is_published')
+            .in('namespace', ['pricing', 'addon', 'faq'])
+            .eq('locale', 'en')
+            .eq('is_published', true);
+          return r;
+        } catch {
+          return { data: [] as Array<{ namespace: string; entry_key: string; payload: unknown; is_published: boolean }> };
+        }
+      })(),
     ]);
 
     const activeCurrencies = curConfig.activeCurrencies;
@@ -123,11 +178,57 @@ export async function getLivePublicPricingPayload(requestedCurrency?: string): P
     const selectedCurrency = resolveActiveCurrency(requestedCurrency, activeCurrencies, defaultCurrency);
     const activeCodes = new Set(activeCurrencies.map((c) => c.code));
 
+    // Parse published dynamic CMS overrides from `cms_entries`
+    let pageContent: PricingPageContent = DEFAULT_PRICING_PAGE_CONTENT;
+    const planCardCmsByCode = new Map<string, ReturnType<typeof PlanCardCmsSchema.parse>>();
+    const cmsPassThrough: Array<ReturnType<typeof PassThroughCmsSchema.parse>> = [];
+    const cmsAddons: Array<ReturnType<typeof AddonCmsSchema.parse>> = [];
+    const cmsFaqs: Array<ReturnType<typeof FaqCmsSchema.parse>> = [];
+
+    for (const row of cmsRes.data ?? []) {
+      const payload = (row.payload ?? {}) as Record<string, unknown>;
+      if (row.namespace === 'pricing' && row.entry_key === 'page_content') {
+        const parsed = PricingPageContentSchema.safeParse(payload);
+        if (parsed.success) pageContent = parsed.data;
+      } else if (row.namespace === 'pricing' && row.entry_key.startsWith('plan_card.')) {
+        const planCode = row.entry_key.slice('plan_card.'.length);
+        const parsed = PlanCardCmsSchema.safeParse(payload);
+        if (parsed.success) planCardCmsByCode.set(planCode, parsed.data);
+      } else if (row.namespace === 'pricing' && row.entry_key.startsWith('pass_through.')) {
+        const parsed = PassThroughCmsSchema.safeParse({
+          id: row.entry_key.slice('pass_through.'.length),
+          ...payload,
+        });
+        if (parsed.success && parsed.data.visible) cmsPassThrough.push(parsed.data);
+      } else if (row.namespace === 'addon') {
+        const parsed = AddonCmsSchema.safeParse({ id: row.entry_key, ...payload });
+        if (parsed.success && parsed.data.visible) cmsAddons.push(parsed.data);
+      } else if (row.namespace === 'faq') {
+        const parsed = FaqCmsSchema.safeParse({ id: row.entry_key, ...payload });
+        if (parsed.success && parsed.data.visible && parsed.data.showOnPricing !== false) {
+          cmsFaqs.push(parsed.data);
+        }
+      }
+    }
+
     const rows = plansRes.data ?? [];
     if (plansRes.error || rows.length === 0) {
+      const defaultPricingFaqs = base.faqs.filter((f) =>
+        ['meta-charges', 'byok-ai', 'payment-settlement', 'pricing-pending', 'free-tier-honesty'].includes(f.id)
+      );
       return {
         ...base,
-        plans: base.plans.map((p) => ({ ...p, pricesByCurrency: {} })),
+        pricingFaqs: defaultPricingFaqs,
+        pageContent,
+        plans: base.plans.map((p, i) => ({
+          ...p,
+          sortOrder: i + 1,
+          badge: p.highlighted ? 'Popular tier' : '',
+          ctaText: p.isCustomQuote ? 'Talk to Sales' : 'Get Started',
+          ctaHref: p.isCustomQuote ? '/contact' : '',
+          cardFeatures: fallbackFeaturesFromQuotas(p.code, p.quotas),
+          pricesByCurrency: {},
+        })),
         currencies: activeCurrencies,
         defaultCurrency,
         selectedCurrency,
@@ -137,7 +238,6 @@ export async function getLivePublicPricingPayload(requestedCurrency?: string): P
       };
     }
 
-    // Index explicit plan_prices rows strictly per (plan_id -> currency_code)
     const pricesIndex = new Map<string, Map<string, { m: number | null; a: number | null }>>();
     for (const pr of pricesRes.data ?? []) {
       if (!activeCodes.has(pr.currency_code)) continue;
@@ -152,7 +252,6 @@ export async function getLivePublicPricingPayload(requestedCurrency?: string): P
       });
     }
 
-    // Index live plan_features per plan_id
     const flagDescByKey = new Map((flagsRes.data ?? []).map((f) => [f.key, f.description]));
     const featuresByPlan = new Map<string, LivePlanFeatureItem[]>();
     for (const pf of planFeatRes.data ?? []) {
@@ -167,15 +266,15 @@ export async function getLivePublicPricingPayload(requestedCurrency?: string): P
     }
 
     const templateByCode = new Map(DEFAULT_CMS_PLANS.map((p) => [p.code, p]));
-    const livePlans: LiveCmsPlan[] = rows.map((r) => {
-      const tpl = templateByCode.get(r.code);
+    const livePlans: LiveCmsPlan[] = rows.map((r, idx) => {
+      const tpl = templateByCode.get(r.code as CmsPlan['code']);
+      const cardCms = planCardCmsByCode.get(r.code);
       const isCustom = Boolean(r.is_custom_quote);
       const planCurMap = pricesIndex.get(r.id) ?? new Map();
       const pricesByCurrency: Record<string, LivePlanPriceEntry> = {};
 
       for (const cur of activeCurrencies) {
         const explicit = planCurMap.get(cur.code);
-        // Legacy fallback ONLY when matching the plan row's own original currency
         const monthlyMinor =
           explicit !== undefined
             ? explicit.m
@@ -220,25 +319,44 @@ export async function getLivePublicPricingPayload(requestedCurrency?: string): P
         annualLabel: isCustom ? 'Custom quote' : `Admin-set annual price pending (${selectedCurrency})`,
       };
 
+      const rawCardFeatures = cardCms
+        ? [...cardCms.features].sort((a, b) => a.sortOrder - b.sortOrder)
+        : fallbackFeaturesFromQuotas(
+            r.code,
+            tpl?.quotas ?? [
+              'Official WhatsApp Business Cloud API workspace',
+              'Quotas & entitlements configured in Super Admin',
+              'Third-party Meta, AI & gateway fees separate',
+            ]
+          );
+
+      const visibleCardFeatures = rawCardFeatures.filter((f) => f.visible && f.enabled);
+      const highlighted = cardCms ? cardCms.highlighted : (tpl?.highlighted ?? false);
+      const badge = cardCms ? cardCms.badge : (highlighted ? 'Popular tier' : '');
+      const ctaText = cardCms?.ctaText || (isCustom ? 'Talk to Sales' : 'Get Started');
+      const ctaHref = sanitizeCtaHref(cardCms?.ctaHref, isCustom ? '/contact' : '');
+
       return {
         id: r.id,
-        code: (tpl?.code ?? r.code) as CmsPlan['code'],
+        code: r.code,
+        sortOrder: typeof r.sort_order === 'number' ? r.sort_order : idx + 1,
         name: r.name,
         description: r.description || tpl?.description || 'Super Admin-configured BizVoxa workspace plan.',
         monthlyPriceMinor: activeEntry.monthlyPriceMinor,
         annualPriceMinor: activeEntry.annualPriceMinor,
         currency: selectedCurrency,
         isCustomQuote: isCustom,
-        highlighted: tpl?.highlighted ?? false,
+        highlighted,
+        badge,
+        ctaText,
+        ctaHref,
         priceNote:
-          isCustom || activeEntry.monthlyPriceMinor === null
+          cardCms?.priceNote ||
+          (isCustom || activeEntry.monthlyPriceMinor === null
             ? curConfig.pricingRules.taxDisplayNote
-            : `Live owner-approved ${selectedCurrency} rate. ${curConfig.pricingRules.taxDisplayNote}`,
-        quotas: tpl?.quotas ?? [
-          'Official WhatsApp Business Cloud API workspace',
-          'Quotas & entitlements configured in Super Admin',
-          'Third-party Meta, AI & gateway fees separate',
-        ],
+            : `Live owner-approved ${selectedCurrency} rate. ${curConfig.pricingRules.taxDisplayNote}`),
+        quotas: visibleCardFeatures.map((f) => f.label),
+        cardFeatures: rawCardFeatures,
         monthlyLabel: activeEntry.monthlyLabel,
         annualLabel: activeEntry.annualLabel,
         pricesByCurrency,
@@ -250,9 +368,68 @@ export async function getLivePublicPricingPayload(requestedCurrency?: string): P
       (p) => !p.isCustomQuote && (p.monthlyPriceMinor !== null || p.annualPriceMinor !== null)
     );
 
+    const addons =
+      cmsAddons.length > 0
+        ? cmsAddons.sort((a, b) => a.sortOrder - b.sortOrder).map((a) => ({
+            id: a.id,
+            name: a.name,
+            description: a.description,
+            priceLabel: a.priceLabel,
+          }))
+        : base.addons;
+
+    const passThroughDisclosures =
+      cmsPassThrough.length > 0
+        ? cmsPassThrough.sort((a, b) => a.sortOrder - b.sortOrder).map((pt) => ({
+            id: pt.id,
+            label: pt.label,
+            detail: pt.detail,
+          }))
+        : base.passThroughDisclosures;
+
+    // Merge CMS FAQs over base FAQs so `/api/public/cms/pricing` keeps all 16 base FAQs
+    // while `pricingFaqs` strictly reflects Admin-controlled pricing FAQs (order, visibility, edits, additions).
+    const cmsFaqAll = new Map<string, ReturnType<typeof FaqCmsSchema.parse>>();
+    for (const row of cmsRes.data ?? []) {
+      if (row.namespace !== 'faq') continue;
+      const parsed = FaqCmsSchema.safeParse({ id: row.entry_key, ...(row.payload ?? {}) });
+      if (parsed.success) cmsFaqAll.set(parsed.data.id, parsed.data);
+    }
+
+    const mergedAllFaqs = [
+      ...base.faqs
+        .filter((bf) => {
+          const ov = cmsFaqAll.get(bf.id);
+          return ov ? ov.visible : true;
+        })
+        .map((bf) => {
+          const ov = cmsFaqAll.get(bf.id);
+          return ov ? { id: bf.id, question: ov.question, answer: ov.answer } : bf;
+        }),
+      ...Array.from(cmsFaqAll.values())
+        .filter((f) => f.visible && !base.faqs.some((bf) => bf.id === f.id))
+        .map((f) => ({ id: f.id, question: f.question, answer: f.answer })),
+    ];
+
+    const pricingFaqs =
+      cmsFaqs.length > 0
+        ? cmsFaqs.sort((a, b) => a.sortOrder - b.sortOrder).map((f) => ({
+            id: f.id,
+            question: f.question,
+            answer: f.answer,
+          }))
+        : base.faqs.filter((f) =>
+            ['meta-charges', 'byok-ai', 'payment-settlement', 'pricing-pending', 'free-tier-honesty'].includes(f.id)
+          );
+
     return {
       ...base,
+      pageContent,
       plans: livePlans,
+      addons,
+      passThroughDisclosures,
+      faqs: mergedAllFaqs,
+      pricingFaqs,
       currencies: activeCurrencies,
       defaultCurrency,
       selectedCurrency,
@@ -261,9 +438,22 @@ export async function getLivePublicPricingPayload(requestedCurrency?: string): P
       hasLivePricing: hasAnyApprovedPrice,
     };
   } catch {
+    const defaultPricingFaqs = base.faqs.filter((f) =>
+      ['meta-charges', 'byok-ai', 'payment-settlement', 'pricing-pending', 'free-tier-honesty'].includes(f.id)
+    );
     return {
       ...base,
-      plans: base.plans.map((p) => ({ ...p, pricesByCurrency: {} })),
+      pricingFaqs: defaultPricingFaqs,
+      pageContent: DEFAULT_PRICING_PAGE_CONTENT,
+      plans: base.plans.map((p, i) => ({
+        ...p,
+        sortOrder: i + 1,
+        badge: p.highlighted ? 'Popular tier' : '',
+        ctaText: p.isCustomQuote ? 'Talk to Sales' : 'Get Started',
+        ctaHref: p.isCustomQuote ? '/contact' : '',
+        cardFeatures: fallbackFeaturesFromQuotas(p.code, p.quotas),
+        pricesByCurrency: {},
+      })),
       currencies: [...FALLBACK_CURRENCIES],
       defaultCurrency: 'INR',
       selectedCurrency: fallbackSelected,

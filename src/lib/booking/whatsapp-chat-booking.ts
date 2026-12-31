@@ -328,19 +328,27 @@ export async function dispatchInboundToWaBooking(input: {
     // No active session — only enter when trigger keyword matches!
     if (!activeSession) {
       if (!isBookingTrigger(text, replyId)) return { consumed: false };
+      const requestedKind: 'appointment' | 'meeting' | null =
+        /\bmeeting\b/i.test(text) || text.includes('मीटिंग')
+          ? 'meeting'
+          : /\bappointment\b/i.test(text) || text.includes('अपॉइंटमेंट')
+            ? 'appointment'
+            : null;
       await admin.from('wa_booking_sessions').insert({
         tenant_id: tenantId,
         contact_id: input.contactId,
         conversation_id: input.conversationId,
         customer_phone_e164: input.customerPhoneE164,
         step: 'name',
+        requested_kind: requestedKind,
         expires_at: new Date(Date.now() + 30 * 60_000).toISOString(),
       });
+      const kindText = requestedKind === 'meeting' ? 'meeting' : requestedKind === 'appointment' ? 'appointment' : 'appointment or meeting';
       await sendText(
         input.phoneNumberId,
         input.accessToken,
         input.customerPhoneE164,
-        `👋 Welcome to *${companyName}* booking!\n\n*Step 1/6:* Please enter your *full name*. (Reply CANCEL anytime to stop.)`
+        `👋 Welcome to *${companyName}* ${kindText} booking!\n\n*Step 1/6:* Please enter your *full name*. (Reply CANCEL anytime to stop.)`
       );
       return { consumed: true, step: 'name' };
     }
@@ -374,15 +382,21 @@ export async function dispatchInboundToWaBooking(input: {
       const rawPhone = replyId.startsWith('bvx_bk:phone:') ? replyId.slice('bvx_bk:phone:'.length) : text;
       const phoneE164 = normalizeToE164(rawPhone, 'IN') ?? input.customerPhoneE164;
 
-      const { data: services } = await admin
+      const { data: allServices } = await admin
         .from('booking_services')
-        .select('id, name, price_minor, currency, duration_minutes')
+        .select('id, name, price_minor, currency, duration_minutes, booking_kind')
         .eq('tenant_id', tenantId)
         .eq('is_active', true)
         .order('created_at', { ascending: true })
-        .limit(10);
+        .limit(20);
 
-      if (!services || services.length === 0) {
+      const reqKind = (activeSession as { requested_kind?: string | null }).requested_kind;
+      const matchingKind = reqKind
+        ? (allServices ?? []).filter((s) => ((s as { booking_kind?: string }).booking_kind ?? 'appointment') === reqKind)
+        : [];
+      const services = (matchingKind.length > 0 ? matchingKind : (allServices ?? [])).slice(0, 10);
+
+      if (services.length === 0) {
         await admin.from('wa_booking_sessions').update({ step: 'cancelled', updated_at: nowIso }).eq('id', activeSession.id);
         await sendText(input.phoneNumberId, input.accessToken, input.customerPhoneE164, `${companyName} currently has no active booking services published. Our team will assist you shortly.`);
         return { consumed: true, step: 'cancelled' };
@@ -398,13 +412,13 @@ export async function dispatchInboundToWaBooking(input: {
         input.phoneNumberId,
         input.accessToken,
         input.customerPhoneE164,
-        '*Step 3/6:* Select a service from the list below:',
+        `*Step 3/6:* Select a ${reqKind === 'meeting' ? 'meeting' : reqKind === 'appointment' ? 'appointment' : 'service'} from the list below:`,
         'Choose Service',
-        'Available Services',
+        reqKind === 'meeting' ? 'Available Meetings' : reqKind === 'appointment' ? 'Appointments' : 'Available Services',
         services.map((s) => ({
           id: `bvx_bk:svc:${s.id}`,
           title: s.name.slice(0, 24),
-          description: `${s.price_minor === 0 ? 'Free' : formatMinorAmount(Number(s.price_minor), s.currency, curConfig.currencies, { trimTrailingZeros: true })} · ${s.duration_minutes} mins`,
+          description: `${((s as { booking_kind?: string }).booking_kind === 'meeting' ? '[Meeting] ' : '[Appt] ')}${s.price_minor === 0 ? 'Free' : formatMinorAmount(Number(s.price_minor), s.currency, curConfig.currencies, { trimTrailingZeros: true })} · ${s.duration_minutes} mins`,
         }))
       );
       return { consumed: true, step: 'service' };

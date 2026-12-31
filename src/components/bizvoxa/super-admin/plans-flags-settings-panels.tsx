@@ -5,7 +5,8 @@ import { CreditCard, Flag, Loader2, Pencil, Plus, RefreshCw, Settings, Trash2, X
 import { useGlobalConfig } from '@/components/bizvoxa/global-config-provider';
 import { CurrencySelector } from '@/components/bizvoxa/currency-selector';
 import { fromMinorUnits, toMinorUnits } from '@/lib/currency/global';
-import { AdminFeedbackBanner, ConfirmActionBar, readApiJson, useAdminAction } from './admin-ui';
+import { AdminFeedbackBanner, AdminModal, ConfirmActionBar, readApiJson, useAdminAction } from './admin-ui';
+import { PricingPageCmsManager } from './pricing-page-cms-manager';
 import { StatusPill, type TenantRow } from './types';
 
 interface PlanPriceRow {
@@ -28,6 +29,7 @@ interface PlanRow {
   is_custom_quote: boolean;
   is_public: boolean;
   is_active: boolean;
+  sort_order?: number;
 }
 
 interface SubscriptionRow {
@@ -64,6 +66,7 @@ export function PlansPanel() {
   const [editCustomQuote, setEditCustomQuote] = useState(false);
   const [editPublic, setEditPublic] = useState(true);
   const [editActive, setEditActive] = useState(true);
+  const [editSortOrder, setEditSortOrder] = useState('1');
   const [confirmDeletePlan, setConfirmDeletePlan] = useState<PlanRow | null>(null);
 
   // Assign subscription
@@ -191,6 +194,7 @@ export function PlansPanel() {
     setEditCustomQuote(p.is_custom_quote);
     setEditPublic(p.is_public);
     setEditActive(p.is_active);
+    setEditSortOrder(String(p.sort_order ?? 10));
     loadCurrencyPricesIntoForm(p, defaultCurrency || p.currency);
   }
 
@@ -213,6 +217,7 @@ export function PlansPanel() {
               isCustomQuote: editCustomQuote,
               isPublic: editPublic,
               isActive: editActive,
+              sortOrder: Math.max(0, Number(editSortOrder) || 0),
             }),
           }),
           fetch('/api/admin/plan-prices', {
@@ -367,11 +372,12 @@ export function PlansPanel() {
       <div className="overflow-x-auto rounded-xl border border-border bg-card" tabIndex={0} aria-label="Plans catalog table">
         <table className="w-full text-left text-sm">
           <thead className="border-b border-border bg-muted/40 text-xs uppercase text-muted-foreground">
-            <tr><th className="px-4 py-2.5">Plan</th><th className="px-4 py-2.5">Monthly</th><th className="px-4 py-2.5">Annual</th><th className="px-4 py-2.5">Status</th><th className="px-4 py-2.5">Action</th></tr>
+            <tr><th className="px-4 py-2.5">Order</th><th className="px-4 py-2.5">Plan</th><th className="px-4 py-2.5">Monthly</th><th className="px-4 py-2.5">Annual</th><th className="px-4 py-2.5">Status</th><th className="px-4 py-2.5">Action</th></tr>
           </thead>
           <tbody className="divide-y divide-border/60">
             {plans.map((p) => (
               <tr key={p.id}>
+                <td className="px-4 py-2.5 font-mono text-xs text-muted-foreground">{p.sort_order ?? '—'}</td>
                 <td className="px-4 py-2.5"><p className="font-semibold">{p.name}</p><p className="font-mono text-xs text-muted-foreground">{p.code}</p></td>
                 <td className="px-4 py-2.5 font-mono text-xs">{p.is_custom_quote ? 'Custom quote' : p.monthly_price_minor === null ? 'Pending owner' : formatMinor(p.monthly_price_minor, p.currency)}</td>
                 <td className="px-4 py-2.5 font-mono text-xs">{p.is_custom_quote ? 'Custom quote' : p.annual_price_minor === null ? 'Pending owner' : formatMinor(p.annual_price_minor, p.currency)}</td>
@@ -406,22 +412,22 @@ export function PlansPanel() {
         />
       )}
 
-      {editingId && (
-        <form onSubmit={(e) => void saveEditedPlan(e)} className="grid gap-3 rounded-xl border-2 border-[#006B5C]/40 bg-card p-5 sm:grid-cols-2 lg:grid-cols-3">
-          <h3 className="sm:col-span-2 lg:col-span-3 text-sm font-bold text-[#006B5C]">
-            Edit Platform Plan (updates /pricing &amp; / live!)
-          </h3>
+      <AdminModal
+        open={Boolean(editingId)}
+        onClose={() => setEditingId(null)}
+        title={`Edit Platform Plan: ${editName}`}
+        subtitle="Updates pricing, plan hierarchy order, visibility, and active status live on /pricing."
+        size="lg"
+        busy={busyKey === 'plan:edit'}
+      >
+        <form onSubmit={(e) => void saveEditedPlan(e)} className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           <label className="text-xs font-medium">
             Plan Name
             <input required value={editName} onChange={(e) => setEditName(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 text-sm" />
           </label>
           <label className="text-xs font-medium">
-            Monthly Price ({editCurrency}, blank = Pending owner)
-            <input type="number" step="0.01" min={0} value={editMonthly} onChange={(e) => setEditMonthly(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-sm" />
-          </label>
-          <label className="text-xs font-medium">
-            Annual Price ({editCurrency}, blank = Pending owner)
-            <input type="number" step="0.01" min={0} value={editAnnual} onChange={(e) => setEditAnnual(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-sm" />
+            Display Order (Hierarchy)
+            <input type="number" min={0} max={999} value={editSortOrder} onChange={(e) => setEditSortOrder(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-sm" />
           </label>
           <label className="text-xs font-medium">
             Currency (Active Platform Currencies)
@@ -438,11 +444,19 @@ export function PlansPanel() {
               />
             </div>
           </label>
-          <label className="sm:col-span-2 text-xs font-medium">
+          <label className="text-xs font-medium">
+            Monthly Price ({editCurrency}, blank = Pending owner)
+            <input type="number" step="0.01" min={0} value={editMonthly} onChange={(e) => setEditMonthly(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-sm" />
+          </label>
+          <label className="text-xs font-medium">
+            Annual Price ({editCurrency}, blank = Pending owner)
+            <input type="number" step="0.01" min={0} value={editAnnual} onChange={(e) => setEditAnnual(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-sm" />
+          </label>
+          <label className="sm:col-span-2 lg:col-span-3 text-xs font-medium">
             Description
             <input value={editDesc} onChange={(e) => setEditDesc(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 text-sm" />
           </label>
-          <div className="sm:col-span-2 lg:col-span-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="sm:col-span-2 lg:col-span-3 flex flex-wrap items-center justify-between gap-3 pt-2">
             <div className="flex flex-wrap gap-4 text-xs">
               <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={editCustomQuote} onChange={(e) => setEditCustomQuote(e.target.checked)} />Custom quote</label>
               <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={editPublic} onChange={(e) => setEditPublic(e.target.checked)} />Show on /pricing</label>
@@ -457,7 +471,7 @@ export function PlansPanel() {
             </div>
           </div>
         </form>
-      )}
+      </AdminModal>
 
       <div className="grid gap-6 lg:grid-cols-2">
         <form onSubmit={(e) => void savePlan(e)} className="grid gap-3 rounded-xl border border-border bg-card p-5 sm:grid-cols-2">
@@ -482,15 +496,15 @@ export function PlansPanel() {
 
         <form onSubmit={(e) => void assignSub(e)} className="grid gap-3 rounded-xl border border-border bg-card p-5 sm:grid-cols-2">
           <h3 className="sm:col-span-2 flex items-center gap-1.5 text-sm font-bold"><Plus className="h-4 w-4 text-[#006B5C]" aria-hidden="true" />Assign Company Subscription</h3>
-          <select required value={subTenantId} onChange={(e) => setSubTenantId(e.target.value)} className="rounded-md border border-border bg-background px-3 py-2 text-sm">
+          <select aria-label="Select company for subscription" required value={subTenantId} onChange={(e) => setSubTenantId(e.target.value)} className="rounded-md border border-border bg-background px-3 py-2 text-sm">
             <option value="">Select company...</option>
             {tenants.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
           </select>
-          <select required value={subPlanId} onChange={(e) => setSubPlanId(e.target.value)} className="rounded-md border border-border bg-background px-3 py-2 text-sm">
+          <select aria-label="Select subscription plan" required value={subPlanId} onChange={(e) => setSubPlanId(e.target.value)} className="rounded-md border border-border bg-background px-3 py-2 text-sm">
             <option value="">Select plan...</option>
             {plans.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
-          <select value={subInterval} onChange={(e) => setSubInterval(e.target.value)} className="rounded-md border border-border bg-background px-3 py-2 text-sm">
+          <select aria-label="Subscription billing interval" value={subInterval} onChange={(e) => setSubInterval(e.target.value)} className="rounded-md border border-border bg-background px-3 py-2 text-sm">
             <option value="monthly">Monthly</option>
             <option value="quarterly">Quarterly</option>
             <option value="annual">Annual</option>
@@ -580,6 +594,8 @@ export function PlansPanel() {
           </tbody>
         </table>
       </div>
+
+      <PricingPageCmsManager plans={plans} />
     </div>
   );
 }

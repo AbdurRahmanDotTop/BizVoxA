@@ -19,6 +19,7 @@ const CreateServiceSchema = z.object({
     .default('none'),
   depositValue: z.number().int().nonnegative().default(0),
   holdTtlMinutes: z.number().int().min(2).max(120).default(10),
+  bookingKind: z.enum(['appointment', 'meeting']).default('appointment'),
   meetingType: z.enum(['in_person', 'online', 'phone', 'custom']).default('in_person'),
 });
 
@@ -29,7 +30,7 @@ export async function GET() {
     const supabase = await createClient();
     const { data, error } = await supabase
       .from('booking_services')
-      .select('id, name, description, price_minor, currency, duration_minutes, payment_mode, deposit_value, hold_ttl_minutes, meeting_type, is_active')
+      .select('id, name, description, price_minor, currency, duration_minutes, payment_mode, deposit_value, hold_ttl_minutes, booking_kind, meeting_type, is_active')
       .eq('tenant_id', ctx.tenantId)
       .order('created_at', { ascending: false });
     if (error) return NextResponse.json({ error: 'Could not load services' }, { status: 500 });
@@ -62,9 +63,10 @@ export async function POST(request: NextRequest) {
         payment_mode: parsed.data.paymentMode,
         deposit_value: parsed.data.depositValue,
         hold_ttl_minutes: parsed.data.holdTtlMinutes,
+        booking_kind: parsed.data.bookingKind,
         meeting_type: parsed.data.meetingType,
       })
-      .select('id, name, price_minor, currency, duration_minutes, payment_mode')
+      .select('id, name, description, price_minor, currency, duration_minutes, payment_mode, booking_kind, meeting_type, is_active')
       .single();
     if (error) return NextResponse.json({ error: 'Could not create service' }, { status: 500 });
     return NextResponse.json({ data }, { status: 201 });

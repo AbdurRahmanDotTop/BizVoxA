@@ -28,14 +28,30 @@ export async function GET() {
     const ctx = await requirePermission('bookings:read');
     await requireFeature('whatsapp_booking', ctx.tenantId);
     const supabase = await createClient();
-    const { data, error } = await supabase
-      .from('bookings')
-      .select('id, service_id, resource_id, staff_id, customer_name, customer_phone_e164, starts_at, ends_at, tenant_timezone, status, quantity, price_minor, currency, hold_expires_at, created_at')
-      .eq('tenant_id', ctx.tenantId)
-      .order('starts_at', { ascending: true })
-      .limit(200);
-    if (error) return NextResponse.json({ error: 'Could not load bookings' }, { status: 500 });
-    return NextResponse.json({ data: data ?? [] });
+    const [bookingsRes, servicesRes] = await Promise.all([
+      supabase
+        .from('bookings')
+        .select('id, service_id, resource_id, staff_id, customer_name, customer_phone_e164, starts_at, ends_at, tenant_timezone, status, quantity, price_minor, currency, hold_expires_at, created_at')
+        .eq('tenant_id', ctx.tenantId)
+        .order('starts_at', { ascending: true })
+        .limit(200),
+      supabase
+        .from('booking_services')
+        .select('id, name, booking_kind, meeting_type')
+        .eq('tenant_id', ctx.tenantId),
+    ]);
+    if (bookingsRes.error) return NextResponse.json({ error: 'Could not load bookings' }, { status: 500 });
+    const svcMap = new Map((servicesRes.data ?? []).map((s) => [s.id, s]));
+    const enriched = (bookingsRes.data ?? []).map((b) => {
+      const svc = svcMap.get(b.service_id);
+      return {
+        ...b,
+        service_name: svc?.name ?? 'Booking',
+        booking_kind: svc?.booking_kind ?? 'appointment',
+        meeting_type: svc?.meeting_type ?? 'in_person',
+      };
+    });
+    return NextResponse.json({ data: enriched });
   } catch (err) {
     return toErrorResponse(err);
   }
