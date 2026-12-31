@@ -16,6 +16,7 @@ import {
   Crown,
   GitBranch,
   LayoutDashboard,
+  Lock,
   LogOut,
   MessageSquare,
   Radio,
@@ -31,6 +32,10 @@ import {
   Zap,
 } from "lucide-react";
 import { BizVoxaLogo } from "@/components/bizvoxa/bizvoxa-logo";
+import {
+  ROUTE_FEATURE_MAP,
+  useFeatureEntitlements,
+} from "@/components/bizvoxa/feature-upgrade-gate";
 import type { AccountRole } from "@/lib/auth/roles";
 
 // Per-role chip metadata used in the sidebar's account strip + the
@@ -111,7 +116,8 @@ const navItems: NavItem[] = [
 ];
 
 const bottomNavItems = [
-  { href: "/settings", labelKey: "settings", icon: Settings },
+  { href: "/settings/billing", labelKey: "billingPlan", fallbackLabel: "Billing & Plan", icon: CreditCard },
+  { href: "/settings", labelKey: "settings", fallbackLabel: "Settings", icon: Settings },
 ];
 
 interface SidebarProps {
@@ -126,6 +132,7 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
   const t = useTranslations("Sidebar");
   const pathname = usePathname();
   const { profile, profileLoading, account, accountRole, signOut } = useAuth();
+  const { isEnabled: isFeatureEnabled } = useFeatureEntitlements();
   const totalUnread = useTotalUnread();
   const unreadNotifications = useUnreadNotifications();
   // Only surface the account-name strip when it actually carries
@@ -230,6 +237,8 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
               // viewing this section".
               const showNotificationBadge =
                 item.href === "/notifications" && unreadNotifications > 0;
+              const gatedMeta = ROUTE_FEATURE_MAP.find((r) => r.prefix === item.href);
+              const isLocked = gatedMeta ? !isFeatureEnabled(gatedMeta.featureKey) : false;
 
               return (
                 <li key={item.href}>
@@ -245,7 +254,13 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
                   >
                     <item.icon className="h-4 w-4" />
                     <span className="flex-1">{t(item.labelKey as string)}</span>
-                    {item.beta && (
+                    {isLocked && (
+                      <Lock
+                        aria-label="Upgrade required"
+                        className="h-3.5 w-3.5 shrink-0 text-amber-700 dark:text-amber-300"
+                      />
+                    )}
+                    {item.beta && !isLocked && (
                       <span
                         aria-label={t("beta")}
                         className="rounded-full border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-amber-800 dark:text-amber-300"
@@ -280,7 +295,14 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
 
           <ul className="flex flex-col gap-1">
             {bottomNavItems.map((item) => {
-              const isActive = pathname.startsWith(item.href);
+              const isActive =
+                item.href === "/settings"
+                  ? pathname === "/settings"
+                  : pathname.startsWith(item.href);
+              const label =
+                item.labelKey === "billingPlan"
+                  ? item.fallbackLabel
+                  : t(item.labelKey as string);
               return (
                 <li key={item.href}>
                   <Link
@@ -293,7 +315,7 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
                     )}
                   >
                     <item.icon className="h-4 w-4" />
-                    {t(item.labelKey as string)}
+                    {label}
                   </Link>
                 </li>
               );

@@ -3,7 +3,11 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
 import { createClient } from '@/lib/supabase/server';
 import { createServiceClient } from '@/lib/supabase/service';
-import { syncTenantEmailVerification } from '@/lib/activation/gate';
+import {
+  getSuperAdminEmails,
+  syncTenantEmailVerification,
+} from '@/lib/activation/gate';
+import { sendLifecycleEmail } from '@/lib/email/templates';
 import { ALL_PAYMENT_PROVIDERS, GATEWAY_REGISTRY } from '@/lib/payments/registry';
 import type { PaymentProvider } from '@/lib/payments/adapter';
 
@@ -71,12 +75,9 @@ export async function POST(request: NextRequest) {
 
   const snapshot = await syncTenantEmailVerification(user.id, Boolean(user.email_confirmed_at));
   if (!snapshot) return NextResponse.json({ error: 'Tenant workspace not found.' }, { status: 404 });
-  if (!snapshot.emailVerified) {
-    return NextResponse.json(
-      { error: 'Please verify your email address first before submitting activation payment.' },
-      { status: 403 }
-    );
-  }
+
+  // Note: Users may submit Step 3 payment BEFORE or AFTER Step 4 email verification.
+  // Activation STILL requires BOTH verified email AND verified payment independently!
 
   const parsed = SubmitActivationSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) {
@@ -164,6 +165,42 @@ export async function POST(request: NextRequest) {
     })
     .eq('id', snapshot.tenantId);
 
+  // Notify user & Super Admin via branded BizVoxa emails (best effort)
+  if (isManual) {
+    const amountLabel = `${parsed.data.currency} ${(amountMinor / 100).toFixed(2)}`;
+    const ownerName = typeof user.user_metadata?.full_name === 'string' ? user.user_metadata.full_name : undefined;
+    if (user.email) {
+      await sendLifecycleEmail(
+        'payment_pending_review',
+        { email: user.email, name: ownerName },
+        {
+          companyName: snapshot.tenantName,
+          planName: plan.name,
+          amountLabel,
+          paymentMethod: GATEWAY_REGISTRY[providerKey].name,
+          referenceId: parsed.data.utrReference,
+        }
+      ).catch(() => null);
+    }
+    const adminEmails = await getSuperAdminEmails();
+    await Promise.all(
+      adminEmails.map((email) =>
+        sendLifecycleEmail(
+          'admin_manual_payment_alert',
+          { email },
+          {
+            companyName: snapshot.tenantName,
+            userEmail: user.email,
+            planName: plan.name,
+            amountLabel,
+            paymentMethod: GATEWAY_REGISTRY[providerKey].name,
+            referenceId: parsed.data.utrReference,
+          }
+        ).catch(() => null)
+      )
+    );
+  }
+
   return NextResponse.json(
     {
       ok: true,
@@ -171,8 +208,8 @@ export async function POST(request: NextRequest) {
       intent,
       mode: isManual ? 'manual_review' : 'gateway_pending',
       message: isManual
-        ? 'Payment details & proof submitted. Your account will activate once a BizVoxa admin verifies the transaction.'
-        : 'Activation intent created. Account activates automatically only after the gateway webhook confirms verified payment.',
+        ? 'Payment details & proof submitted. Your account will activate once a BizVoxa admin verifies the transaction and your email is confirmed.'
+        : 'Activation intent created. Account activates automatically only after the gateway webhook confirms verified payment and your email is confirmed.',
     },
     { status: 201 }
   );

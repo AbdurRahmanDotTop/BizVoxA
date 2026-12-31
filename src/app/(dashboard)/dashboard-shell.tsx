@@ -9,6 +9,10 @@ import { Header } from "@/components/layout/header";
 import { AccountAccessAlert } from "@/components/layout/account-access-alert";
 import { PresenceHeartbeat } from "@/components/presence/presence-heartbeat";
 import { BrowserNotificationsListener } from "@/components/notifications/browser-notifications-listener";
+import {
+  EntitlementRouteGuard,
+  EntitlementsProvider,
+} from "@/components/bizvoxa/feature-upgrade-gate";
 
 // Auth-gated dashboard shell. Extracted from the layout so the layout
 // itself can stay a server component and export metadata (noindex) —
@@ -59,7 +63,7 @@ function DashboardShellInner({ children }: { children: React.ReactNode }) {
           {/* Above every page: writes are being rejected and here's why.
               Renders nothing unless the account/role failed to resolve. */}
           <AccountAccessAlert />
-          {children}
+          <EntitlementRouteGuard>{children}</EntitlementRouteGuard>
         </main>
       </div>
     </div>
@@ -69,7 +73,9 @@ function DashboardShellInner({ children }: { children: React.ReactNode }) {
 export function DashboardShell({ children }: { children: React.ReactNode }) {
   return (
     <AuthProvider>
-      <DashboardShellInner>{children}</DashboardShellInner>
+      <EntitlementsProvider>
+        <DashboardShellInner>{children}</DashboardShellInner>
+      </EntitlementsProvider>
     </AuthProvider>
   );
 }

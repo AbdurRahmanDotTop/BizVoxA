@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
 import { requirePermission } from '@/lib/tenancy/context';
+import { requireFeature } from '@/lib/billing/feature-access';
 import { toErrorResponse } from '@/lib/auth/account';
 import { createClient } from '@/lib/supabase/server';
 import { createServiceClient } from '@/lib/supabase/service';
@@ -25,6 +26,7 @@ const CreateBookingHoldSchema = z.object({
 export async function GET() {
   try {
     const ctx = await requirePermission('bookings:read');
+    await requireFeature('whatsapp_booking', ctx.tenantId);
     const supabase = await createClient();
     const { data, error } = await supabase
       .from('bookings')
@@ -42,6 +44,7 @@ export async function GET() {
 export async function POST(request: NextRequest) {
   try {
     const ctx = await requirePermission('bookings:write');
+    await requireFeature('whatsapp_booking', ctx.tenantId);
     const parsed = CreateBookingHoldSchema.safeParse(await request.json().catch(() => null));
     if (!parsed.success) {
       return NextResponse.json({ error: 'Invalid booking hold payload', issues: parsed.error.flatten().fieldErrors }, { status: 400 });

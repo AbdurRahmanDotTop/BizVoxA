@@ -4,6 +4,7 @@ import {
   requireRole,
   toErrorResponse,
 } from '@/lib/auth/account'
+import { requireAccountFeature } from '@/lib/billing/feature-access'
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
 import { supabaseAdmin } from '@/lib/flows/admin-client'
 import { encrypt, decrypt } from '@/lib/whatsapp/encryption'
@@ -30,6 +31,7 @@ function bad(message: string) {
 export async function GET() {
   try {
     const { accountId } = await getCurrentAccount()
+    await requireAccountFeature(accountId, 'ai_agents_rag')
 
     const { data, error } = await supabaseAdmin()
       .from('ai_configs')
@@ -76,6 +78,7 @@ export async function GET() {
 export async function POST(request: Request) {
   try {
     const { supabase, accountId, userId } = await requireRole('admin')
+    await requireAccountFeature(accountId, 'ai_agents_rag')
 
     const limit = checkRateLimit(`ai-config:${userId}`, RATE_LIMITS.adminAction)
     if (!limit.success) return rateLimitResponse(limit)

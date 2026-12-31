@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
 import { requirePermission } from '@/lib/tenancy/context';
+import { requireFeature } from '@/lib/billing/feature-access';
 import { toErrorResponse } from '@/lib/auth/account';
 import { createServiceClient } from '@/lib/supabase/service';
 
@@ -16,6 +17,7 @@ const CreateClientWorkspaceSchema = z.object({
 export async function GET() {
   try {
     const ctx = await requirePermission('agency:manage');
+    await requireFeature('agency_workspaces', ctx.tenantId);
     const admin = createServiceClient();
     const { data: agencyTenant } = await admin
       .from('tenants')
@@ -52,6 +54,7 @@ export async function GET() {
 export async function POST(request: NextRequest) {
   try {
     const ctx = await requirePermission('agency:manage');
+    await requireFeature('agency_workspaces', ctx.tenantId);
     const parsed = CreateClientWorkspaceSchema.safeParse(await request.json().catch(() => null));
     if (!parsed.success) {
       return NextResponse.json(

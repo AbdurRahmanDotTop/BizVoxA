@@ -1,0 +1,233 @@
+import crypto from 'node:crypto';
+import { NextResponse, type NextRequest } from 'next/server';
+import { z } from 'zod';
+import { requirePermission } from '@/lib/tenancy/context';
+import { toErrorResponse } from '@/lib/auth/account';
+import { createServiceClient } from '@/lib/supabase/service';
+import { ALL_PAYMENT_PROVIDERS, GATEWAY_REGISTRY } from '@/lib/payments/registry';
+import type { PaymentProvider } from '@/lib/payments/adapter';
+import { getSuperAdminEmails } from '@/lib/activation/gate';
+import { sendLifecycleEmail } from '@/lib/email/templates';
+import { getTenantFeatureMatrix } from '@/lib/billing/feature-access';
+import { createClient } from '@/lib/supabase/server';
+
+export const dynamic = 'force-dynamic';
+
+const UpgradeRequestSchema = z.object({
+  planId: z.string().uuid(),
+  billingInterval: z.enum(['monthly', 'annual']).default('monthly'),
+  currency: z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/).default('INR'),
+  provider: z.enum(ALL_PAYMENT_PROVIDERS as [string, ...string[]]),
+  connectionId: z.string().uuid().optional(),
+  utrReference: z.string().trim().max(200).optional(),
+  proofStoragePath: z.string().trim().max(400).optional(),
+});
+
+/**
+ * Tenant Subscription & Plan Upgrade API.
+ * - GET: current plan + entitlements + live upgrade plans + platform payment options + tenant's own billing history.
+ * - POST: initiates an upgrade payment intent. Subscription plan NEVER changes until verified gateway webhook OR Super Admin manual approval!
+ */
+export async function GET() {
+  try {
+    const ctx = await requirePermission('bookings:read').catch(async () => {
+      // Fall back to resolved tenant context for billing page readability across roles
+      const { resolveTenantContext } = await import('@/lib/tenancy/context');
+      return resolveTenantContext();
+    });
+    const admin = createServiceClient();
+
+    const [matrix, plansRes, pricesRes, gatewaysRes, intentsRes, invoicesRes] = await Promise.all([
+      getTenantFeatureMatrix(ctx.tenantId),
+      admin
+        .from('plans')
+        .select('id, code, name, description, is_custom_quote, currency, monthly_price_minor, annual_price_minor, sort_order')
+        .eq('is_public', true)
+        .eq('is_active', true)
+        .order('sort_order', { ascending: true }),
+      admin
+        .from('plan_prices')
+        .select('plan_id, currency_code, monthly_price_minor, annual_price_minor')
+        .eq('is_active', true),
+      admin
+        .from('platform_payment_provider_connections')
+        .select('id, provider, environment, display_label, public_config, is_default')
+        .eq('is_active', true)
+        .order('is_default', { ascending: false }),
+      admin
+        .from('platform_payment_intents')
+        .select('id, provider, purpose, amount_minor, currency, status, offline_reference_note, rejection_reason, plan_id, billing_interval, is_activation_payment, created_at')
+        .eq('tenant_id', ctx.tenantId)
+        .order('created_at', { ascending: false })
+        .limit(50),
+      admin
+        .from('platform_invoices')
+        .select('id, invoice_number, total_minor, currency, status, issued_at')
+        .eq('tenant_id', ctx.tenantId)
+        .order('issued_at', { ascending: false })
+        .limit(50),
+    ]);
+
+    const paymentOptions = await Promise.all(
+      (gatewaysRes.data ?? []).map(async (g) => {
+        const cfg = (g.public_config ?? {}) as Record<string, unknown>;
+        let qrSignedUrl: string | null = null;
+        if (typeof cfg.qrStoragePath === 'string' && cfg.qrStoragePath.startsWith('platform/qr/')) {
+          const { data: signed } = await admin.storage.from('payment-media').createSignedUrl(cfg.qrStoragePath, 600);
+          qrSignedUrl = signed?.signedUrl ?? null;
+        }
+        return { ...g, qrSignedUrl };
+      })
+    );
+
+    return NextResponse.json({
+      entitlements: matrix,
+      plans: plansRes.data ?? [],
+      planPrices: pricesRes.data ?? [],
+      paymentOptions,
+      history: {
+        intents: intentsRes.data ?? [],
+        invoices: invoicesRes.data ?? [],
+      },
+    });
+  } catch (err) {
+    return toErrorResponse(err);
+  }
+}
+
+export async function POST(request: NextRequest) {
+  try {
+    const { resolveTenantContext } = await import('@/lib/tenancy/context');
+    const ctx = await resolveTenantContext();
+    if (!['owner', 'admin', 'finance'].includes(ctx.role)) {
+      return NextResponse.json({ error: 'Only workspace owners, admins, or finance roles can request plan upgrades.' }, { status: 403 });
+    }
+
+    const parsed = UpgradeRequestSchema.safeParse(await request.json().catch(() => null));
+    if (!parsed.success) {
+      return NextResponse.json({ error: 'Invalid plan upgrade request', issues: parsed.error.flatten().fieldErrors }, { status: 400 });
+    }
+
+    const admin = createServiceClient();
+    const [{ data: plan }, { data: planPrice }, { data: tenant }] = await Promise.all([
+      admin.from('plans').select('id, code, name, monthly_price_minor, annual_price_minor, currency, is_custom_quote, is_active').eq('id', parsed.data.planId).maybeSingle(),
+      admin.from('plan_prices').select('monthly_price_minor, annual_price_minor').eq('plan_id', parsed.data.planId).eq('currency_code', parsed.data.currency).maybeSingle(),
+      admin.from('tenants').select('id, name').eq('id', ctx.tenantId).maybeSingle(),
+    ]);
+
+    if (!plan || !plan.is_active) return NextResponse.json({ error: 'Target plan not found or inactive.' }, { status: 404 });
+    if (plan.is_custom_quote) return NextResponse.json({ error: 'Enterprise custom-quote plans require contacting Support@BizVoxa.Top.' }, { status: 400 });
+
+    const rawPrice =
+      parsed.data.billingInterval === 'annual'
+        ? (planPrice?.annual_price_minor ?? (plan.currency === parsed.data.currency ? plan.annual_price_minor : null))
+        : (planPrice?.monthly_price_minor ?? (plan.currency === parsed.data.currency ? plan.monthly_price_minor : null));
+
+    const amountMinor = rawPrice !== null && Number(rawPrice) > 0 ? Number(rawPrice) : null;
+    if (amountMinor === null) {
+      return NextResponse.json({ error: `No published price configured for ${plan.name} in ${parsed.data.currency}.` }, { status: 409 });
+    }
+
+    const providerKey = parsed.data.provider as PaymentProvider;
+    const isManual = GATEWAY_REGISTRY[providerKey].isOffline;
+    if (isManual && (!parsed.data.utrReference || parsed.data.utrReference.length < 3)) {
+      return NextResponse.json({ error: 'UTR / transaction reference number (min 3 characters) is required for manual upgrade payment.' }, { status: 400 });
+    }
+
+    const invNumber = `BVX-UPG-${new Date().getUTCFullYear()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    const { data: inv, error: invErr } = await admin
+      .from('platform_invoices')
+      .insert({
+        tenant_id: ctx.tenantId,
+        invoice_number: invNumber,
+        total_minor: amountMinor,
+        currency: parsed.data.currency,
+        status: 'open',
+      })
+      .select('id, invoice_number')
+      .single();
+    if (invErr || !inv) return NextResponse.json({ error: 'Could not create upgrade invoice.' }, { status: 500 });
+
+    const { data: intent, error: intErr } = await admin
+      .from('platform_payment_intents')
+      .insert({
+        tenant_id: ctx.tenantId,
+        platform_invoice_id: inv.id,
+        connection_id: parsed.data.connectionId ?? null,
+        provider: providerKey,
+        purpose: 'subscription',
+        amount_minor: amountMinor,
+        currency: parsed.data.currency,
+        status: isManual ? 'offline_awaiting_verification' : 'created',
+        idempotency_key: `upg-${ctx.tenantId}-${inv.id}`,
+        offline_reference_note: parsed.data.utrReference ?? null,
+        payment_proof_path: parsed.data.proofStoragePath ?? null,
+        is_activation_payment: false,
+        plan_id: plan.id,
+        billing_interval: parsed.data.billingInterval,
+      })
+      .select('id, status, amount_minor, currency')
+      .single();
+    if (intErr || !intent) return NextResponse.json({ error: 'Could not create upgrade payment intent.' }, { status: 500 });
+
+    await admin.from('audit_logs').insert({
+      tenant_id: ctx.tenantId,
+      actor_user_id: ctx.userId,
+      action: 'subscription.upgrade_requested',
+      target_type: 'platform_payment_intent',
+      target_id: intent.id,
+      metadata: { target_plan_id: plan.id, provider: providerKey, is_manual: isManual, amount_minor: amountMinor, currency: parsed.data.currency },
+    });
+
+    if (isManual) {
+      const supabase = await createClient();
+      const { data: { user } } = await supabase.auth.getUser();
+      const amountLabel = `${parsed.data.currency} ${(amountMinor / 100).toFixed(2)}`;
+      if (user?.email) {
+        await sendLifecycleEmail(
+          'payment_pending_review',
+          { email: user.email, name: typeof user.user_metadata?.full_name === 'string' ? user.user_metadata.full_name : undefined },
+          {
+            companyName: tenant?.name,
+            planName: plan.name,
+            amountLabel,
+            paymentMethod: GATEWAY_REGISTRY[providerKey].name,
+            referenceId: parsed.data.utrReference,
+          }
+        ).catch(() => null);
+      }
+      const adminEmails = await getSuperAdminEmails();
+      await Promise.all(
+        adminEmails.map((email) =>
+          sendLifecycleEmail(
+            'admin_manual_payment_alert',
+            { email },
+            {
+              companyName: tenant?.name,
+              userEmail: user?.email,
+              planName: `${plan.name} (Upgrade)`,
+              amountLabel,
+              paymentMethod: GATEWAY_REGISTRY[providerKey].name,
+              referenceId: parsed.data.utrReference,
+            }
+          ).catch(() => null)
+        )
+      );
+    }
+
+    return NextResponse.json(
+      {
+        ok: true,
+        invoice: inv,
+        intent,
+        mode: isManual ? 'manual_review' : 'gateway_pending',
+        message: isManual
+          ? `Upgrade request to ${plan.name} submitted. New features unlock once a BizVoxa Super Admin approves your payment.`
+          : `Upgrade payment intent created for ${plan.name}. New features unlock automatically once the gateway confirms payment.`,
+      },
+      { status: 201 }
+    );
+  } catch (err) {
+    return toErrorResponse(err);
+  }
+}

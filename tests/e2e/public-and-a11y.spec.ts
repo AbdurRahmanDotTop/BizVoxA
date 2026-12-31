@@ -51,20 +51,27 @@ for (const route of PUBLIC_P0_ROUTES) {
   });
 }
 
-test('pricing toggle & public CMS endpoint expose zero invented rupee prices or unlimited claims', async ({ page, request }) => {
-  await page.goto('/pricing');
-  await page.getByRole('button', { name: 'Annual' }).click();
-  await expect(page.getByText(/Admin-set annual price pending/i).first()).toBeVisible();
-
+test('pricing toggle & public CMS endpoint match live CMS pricing cleanly with zero unlimited-free claims', async ({ page, request }) => {
   const api = await request.get('/api/public/cms/pricing');
   expect(api.status()).toBe(200);
   const data = await api.json();
   expect(data.plans).toHaveLength(5);
   expect(data.services).toHaveLength(18);
   expect(data.faqs).toHaveLength(16);
-  for (const p of data.plans) {
-    expect(p.monthlyPriceMinor).toBeNull();
+
+  await page.goto('/pricing');
+  await page.getByRole('button', { name: 'Annual' }).click();
+  if (data.hasLivePricing) {
+    // Live owner-approved pricing set in Super Admin (`BizVoxa-Dev`)
+    await expect(page.getByText(/\/ yr|Custom quote/i).first()).toBeVisible();
+  } else {
+    // Offline/default catalog must NEVER invent rupee prices
+    await expect(page.getByText(/Admin-set annual price pending/i).first()).toBeVisible();
+    for (const p of data.plans) {
+      expect(p.monthlyPriceMinor).toBeNull();
+    }
   }
+  await expect(page.locator('body')).not.toContainText(/unlimited free/i);
 });
 
 test('interactive booking seat selector updates selected seat', async ({ page }) => {

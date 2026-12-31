@@ -5,7 +5,11 @@ import { requirePlatformRole } from '@/lib/auth/platform';
 import { toErrorResponse } from '@/lib/auth/account';
 import { createServiceClient } from '@/lib/supabase/service';
 import { ALL_PAYMENT_PROVIDERS } from '@/lib/payments/registry';
-import { activateTenantAfterVerifiedPayment } from '@/lib/activation/gate';
+import {
+  activateTenantAfterVerifiedPayment,
+  getTenantOwnerRecipient,
+} from '@/lib/activation/gate';
+import { sendLifecycleEmail } from '@/lib/email/templates';
 
 const FeeRuleSchema = z.object({
   kind: z.literal('fee_rule'),
@@ -195,6 +199,7 @@ export async function PATCH(request: NextRequest) {
           provider_reference: parsed.data.reason,
         });
       }
+      const amountLabel = `${intent.currency} ${(Number(intent.amount_minor) / 100).toFixed(2)}`;
       if (intent.is_activation_payment) {
         await activateTenantAfterVerifiedPayment({
           tenantId: intent.tenant_id,
@@ -203,7 +208,27 @@ export async function PATCH(request: NextRequest) {
           actorUserId: operator.userId,
           source: 'admin_manual_approval',
           referenceNote: parsed.data.reason,
+          amountLabel,
         });
+      } else if (intent.purpose === 'subscription' && intent.plan_id) {
+        await activateTenantAfterVerifiedPayment({
+          tenantId: intent.tenant_id,
+          planId: intent.plan_id,
+          billingInterval: intent.billing_interval ?? 'monthly',
+          actorUserId: operator.userId,
+          source: 'admin_manual_approval',
+          referenceNote: parsed.data.reason,
+          isUpgrade: true,
+          amountLabel,
+        });
+      } else {
+        const owner = await getTenantOwnerRecipient(intent.tenant_id);
+        if (owner) {
+          await sendLifecycleEmail('payment_approved', owner, {
+            amountLabel,
+            referenceId: parsed.data.reason,
+          }).catch(() => null);
+        }
       }
     } else if (parsed.data.action === 'reject_offline') {
       await admin.from('platform_payment_intents').update({
@@ -219,6 +244,19 @@ export async function PATCH(request: NextRequest) {
           activation_rejection_reason: parsed.data.reason,
           updated_at: nowIso,
         }).eq('id', intent.tenant_id);
+      }
+      const owner = await getTenantOwnerRecipient(intent.tenant_id);
+      if (owner) {
+        const [{ data: tRow }, { data: pRow }] = await Promise.all([
+          admin.from('tenants').select('name').eq('id', intent.tenant_id).maybeSingle(),
+          intent.plan_id ? admin.from('plans').select('name').eq('id', intent.plan_id).maybeSingle() : Promise.resolve({ data: null }),
+        ]);
+        await sendLifecycleEmail('payment_rejected', owner, {
+          companyName: tRow?.name,
+          planName: pRow?.name,
+          referenceId: intent.offline_reference_note ?? undefined,
+          rejectionReason: parsed.data.reason,
+        }).catch(() => null);
       }
     } else {
       await admin.from('platform_refunds').insert({

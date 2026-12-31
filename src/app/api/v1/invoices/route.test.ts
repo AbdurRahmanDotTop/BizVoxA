@@ -12,6 +12,10 @@ vi.mock('@/lib/tenancy/context', () => ({
   })),
 }));
 
+vi.mock('@/lib/billing/feature-access', () => ({
+  requireFeature: vi.fn(async () => TENANT_ID),
+}));
+
 vi.mock('@/lib/supabase/service', () => ({
   createServiceClient: vi.fn(() => ({
     from: (table: string) => {

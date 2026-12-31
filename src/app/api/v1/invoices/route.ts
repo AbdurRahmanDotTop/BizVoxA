@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
 import { requirePermission } from '@/lib/tenancy/context';
+import { requireFeature } from '@/lib/billing/feature-access';
 import { toErrorResponse } from '@/lib/auth/account';
 import { createClient } from '@/lib/supabase/server';
 import { createServiceClient } from '@/lib/supabase/service';
@@ -29,6 +30,7 @@ function currentIndianFinancialYear(now = new Date()): string {
 export async function GET() {
   try {
     const ctx = await requirePermission('invoices:read');
+    await requireFeature('gst_invoices', ctx.tenantId);
     const supabase = await createClient();
     const { data, error } = await supabase
       .from('invoices')
@@ -46,6 +48,7 @@ export async function GET() {
 export async function POST(request: NextRequest) {
   try {
     const ctx = await requirePermission('invoices:write');
+    await requireFeature('gst_invoices', ctx.tenantId);
     const parsed = CreateInvoiceSchema.safeParse(await request.json().catch(() => null));
     if (!parsed.success) {
       return NextResponse.json(

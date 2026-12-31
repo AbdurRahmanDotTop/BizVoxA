@@ -48,6 +48,7 @@ export async function GET(
       backupsRes,
       auditRes,
       usersRes,
+      plansRes,
     ] = await Promise.all([
       admin.from('tenant_settings').select('*').eq('tenant_id', id).maybeSingle(),
       admin.from('workspaces').select('*').eq('tenant_id', id),
@@ -61,12 +62,18 @@ export async function GET(
       admin.from('tenant_backups').select('id, scope, backup_kind, status, record_count, size_bytes, sha256_checksum, created_at').eq('tenant_id', id).order('created_at', { ascending: false }).limit(20),
       admin.from('audit_logs').select('id, action, target_type, actor_user_id, metadata, created_at').eq('tenant_id', id).order('created_at', { ascending: false }).limit(25),
       admin.auth.admin.listUsers({ perPage: 200 }),
+      admin.from('plans').select('id, name, code'),
     ]);
 
     const emailMap = new Map((usersRes.data?.users ?? []).map((u) => [u.id, u.email ?? u.id]));
+    const planMap = new Map((plansRes.data ?? []).map((p) => [p.id, p.name]));
     const members = (membersRes.data ?? []).map((m) => ({
       ...m,
       email: emailMap.get(m.user_id) ?? m.user_id,
+    }));
+    const subscriptions = (subsRes.data ?? []).map((s) => ({
+      ...s,
+      planName: planMap.get(s.plan_id) ?? s.plan_id,
     }));
 
     return NextResponse.json({
@@ -75,7 +82,7 @@ export async function GET(
         settings: settingsRes.data ?? null,
         workspaces: workspacesRes.data ?? [],
         members,
-        subscriptions: subsRes.data ?? [],
+        subscriptions,
         waConnections: waRes.data ?? [],
         paymentConnections: payRes.data ?? [],
         counts: {

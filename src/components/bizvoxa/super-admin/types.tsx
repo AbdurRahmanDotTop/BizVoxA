@@ -24,11 +24,19 @@ export interface TenantRow {
   demo_mode: boolean;
   suspended_reason: string | null;
   expires_at: string | null;
+  email_verified?: boolean;
+  email_verified_at?: string | null;
+  payment_verification_status?: string;
+  account_activation_status?: string;
+  activation_rejection_reason?: string | null;
+  selected_plan_id?: string | null;
+  selectedPlanName?: string | null;
+  activated_at?: string | null;
   created_at: string;
   memberCount?: number;
   backupCount?: number;
   lastBackupAt?: string | null;
-  subscription?: { status: string; billing_interval: string; plan_id: string } | null;
+  subscription?: { status: string; billing_interval: string; plan_id: string; planName?: string } | null;
 }
 
 export interface UserRow {
@@ -70,9 +78,9 @@ export const TENANT_ROLE_LIST = [
 ] as const;
 
 export function StatusPill({ status }: { status: string }) {
-  const positive = ['active', 'completed', 'connected', 'published', 'enabled', 'restored', 'scheduled', 'closed'].includes(status);
-  const warn = ['pending', 'trialing', 'past_due', 'contacted', 'new'].includes(status);
-  const danger = ['suspended', 'failed', 'cancelled', 'banned', 'restricted', 'spam'].includes(status);
+  const positive = ['active', 'completed', 'connected', 'published', 'enabled', 'restored', 'scheduled', 'closed', 'verified'].includes(status);
+  const warn = ['pending', 'trialing', 'past_due', 'contacted', 'new', 'pending_email', 'pending_payment', 'pending_review', 'pending_gateway', 'pending_manual_review', 'not_started'].includes(status);
+  const danger = ['suspended', 'failed', 'cancelled', 'banned', 'restricted', 'spam', 'rejected', 'inactive'].includes(status);
   const cls = positive
     ? 'bg-[#E6F4EE] text-[#00473D]'
     : danger

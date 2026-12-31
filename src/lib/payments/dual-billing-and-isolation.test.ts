@@ -73,6 +73,11 @@ vi.mock('@/lib/supabase/service', () => ({
           }),
         };
       }
+      if (table === 'plan_features' || table === 'feature_flags') {
+        return {
+          select: async () => ({ data: [], error: null }),
+        };
+      }
       if (table === 'currencies') {
         return {
           select: () => ({

@@ -32,10 +32,19 @@ export interface LivePlanPriceEntry {
   annualLabel: string;
 }
 
+export interface LivePlanFeatureItem {
+  key: string;
+  label: string;
+  enabled: boolean;
+  limitValue: number | null;
+}
+
 export type LiveCmsPlan = CmsPlan & {
+  id?: string;
   monthlyLabel: string;
   annualLabel: string;
   pricesByCurrency: Record<string, LivePlanPriceEntry>;
+  liveFeatures?: LivePlanFeatureItem[];
 };
 
 export interface LivePublicPricingResult {
@@ -89,7 +98,7 @@ export async function getLivePublicPricingPayload(requestedCurrency?: string): P
 
   try {
     const admin = createServiceClient();
-    const [curConfig, plansRes, pricesRes] = await Promise.all([
+    const [curConfig, plansRes, pricesRes, planFeatRes, flagsRes] = await Promise.all([
       getGlobalCurrencyConfig(),
       admin
         .from('plans')
@@ -101,6 +110,12 @@ export async function getLivePublicPricingPayload(requestedCurrency?: string): P
         .from('plan_prices')
         .select('plan_id, currency_code, monthly_price_minor, annual_price_minor, is_active')
         .eq('is_active', true),
+      admin
+        .from('plan_features')
+        .select('plan_id, feature_key, enabled, limit_value, display_label'),
+      admin
+        .from('feature_flags')
+        .select('key, description'),
     ]);
 
     const activeCurrencies = curConfig.activeCurrencies;
@@ -135,6 +150,20 @@ export async function getLivePublicPricingPayload(requestedCurrency?: string): P
         m: pr.monthly_price_minor === null ? null : Number(pr.monthly_price_minor),
         a: pr.annual_price_minor === null ? null : Number(pr.annual_price_minor),
       });
+    }
+
+    // Index live plan_features per plan_id
+    const flagDescByKey = new Map((flagsRes.data ?? []).map((f) => [f.key, f.description]));
+    const featuresByPlan = new Map<string, LivePlanFeatureItem[]>();
+    for (const pf of planFeatRes.data ?? []) {
+      const list = featuresByPlan.get(pf.plan_id) ?? [];
+      list.push({
+        key: pf.feature_key,
+        label: pf.display_label || flagDescByKey.get(pf.feature_key) || pf.feature_key,
+        enabled: Boolean(pf.enabled),
+        limitValue: pf.limit_value === null ? null : Number(pf.limit_value),
+      });
+      featuresByPlan.set(pf.plan_id, list);
     }
 
     const templateByCode = new Map(DEFAULT_CMS_PLANS.map((p) => [p.code, p]));
@@ -192,6 +221,7 @@ export async function getLivePublicPricingPayload(requestedCurrency?: string): P
       };
 
       return {
+        id: r.id,
         code: (tpl?.code ?? r.code) as CmsPlan['code'],
         name: r.name,
         description: r.description || tpl?.description || 'Super Admin-configured BizVoxa workspace plan.',
@@ -212,6 +242,7 @@ export async function getLivePublicPricingPayload(requestedCurrency?: string): P
         monthlyLabel: activeEntry.monthlyLabel,
         annualLabel: activeEntry.annualLabel,
         pricesByCurrency,
+        liveFeatures: featuresByPlan.get(r.id) ?? [],
       };
     });
 

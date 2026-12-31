@@ -30,20 +30,23 @@ export async function GET(request: NextRequest) {
     const q = (request.nextUrl.searchParams.get('q') ?? '').trim().toLowerCase();
     const admin = createServiceClient();
 
-    const [tenantsRes, membershipsRes, backupsRes, subsRes] = await Promise.all([
+    const [tenantsRes, membershipsRes, backupsRes, subsRes, plansRes] = await Promise.all([
       admin
         .from('tenants')
-        .select('id, name, slug, status, is_agency, demo_mode, suspended_reason, expires_at, created_at, updated_at')
+        .select('id, name, slug, status, is_agency, demo_mode, suspended_reason, expires_at, email_verified, email_verified_at, payment_verification_status, account_activation_status, activation_rejection_reason, selected_plan_id, activated_at, created_at, updated_at')
         .order('created_at', { ascending: false })
         .limit(500),
       admin.from('tenant_memberships').select('tenant_id, is_active'),
       admin.from('tenant_backups').select('tenant_id, status, created_at'),
-      admin.from('subscriptions').select('tenant_id, status, billing_interval, plan_id'),
+      admin.from('subscriptions').select('tenant_id, status, billing_interval, plan_id').order('created_at', { ascending: false }),
+      admin.from('plans').select('id, name, code'),
     ]);
 
     if (tenantsRes.error) {
       return NextResponse.json({ error: 'Could not load companies' }, { status: 500 });
     }
+
+    const planMap = new Map((plansRes.data ?? []).map((p) => [p.id, p]));
 
     const memberCounts = new Map<string, number>();
     for (const m of membershipsRes.data ?? []) {
@@ -59,15 +62,21 @@ export async function GET(request: NextRequest) {
       backupCounts.set(b.tenant_id, cur);
     }
 
-    const subByTenant = new Map<string, { status: string; billing_interval: string; plan_id: string }>();
+    const subByTenant = new Map<string, { status: string; billing_interval: string; plan_id: string; planName?: string }>();
     for (const s of subsRes.data ?? []) {
-      if (!subByTenant.has(s.tenant_id)) subByTenant.set(s.tenant_id, s);
+      if (!subByTenant.has(s.tenant_id)) {
+        subByTenant.set(s.tenant_id, {
+          ...s,
+          planName: planMap.get(s.plan_id)?.name,
+        });
+      }
     }
 
     const enriched = (tenantsRes.data ?? [])
       .filter((t) => !q || t.name.toLowerCase().includes(q) || t.slug.toLowerCase().includes(q))
       .map((t) => ({
         ...t,
+        selectedPlanName: t.selected_plan_id ? (planMap.get(t.selected_plan_id)?.name ?? null) : null,
         memberCount: memberCounts.get(t.id) ?? 0,
         backupCount: backupCounts.get(t.id)?.count ?? 0,
         lastBackupAt: backupCounts.get(t.id)?.lastAt ?? null,

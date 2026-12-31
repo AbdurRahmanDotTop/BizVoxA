@@ -45,6 +45,10 @@ vi.mock('@/lib/auth/account', () => ({
   }),
 }))
 
+vi.mock('@/lib/billing/feature-access', () => ({
+  requireAccountFeature: async () => {},
+}))
+
 vi.mock('@/lib/flows/admin-client', () => ({
   supabaseAdmin: () => ({
     from: () => ({

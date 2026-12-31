@@ -18,7 +18,7 @@ interface TenantDetail {
   settings: Record<string, unknown> | null;
   workspaces: Array<{ id: string; name: string; slug: string; is_default: boolean }>;
   members: Array<{ id: string; user_id: string; email: string; role: string; is_active: boolean }>;
-  subscriptions: Array<{ id: string; status: string; billing_interval: string }>;
+  subscriptions: Array<{ id: string; plan_id?: string; planName?: string; status: string; billing_interval: string; created_at?: string }>;
   waConnections: Array<{ id: string; waba_id: string; phone_number_id: string; status: string }>;
   paymentConnections: Array<{ id: string; provider: string; environment: string; is_active: boolean }>;
   counts: { bookings: number; orders: number; invoices: number };
@@ -267,17 +267,19 @@ export function CompaniesPanel({ onBackupCreated }: { onBackupCreated?: () => vo
           <thead className="border-b border-border bg-muted/40 text-xs uppercase text-muted-foreground">
             <tr>
               <th className="px-4 py-3">Company</th>
-              <th className="px-4 py-3">Status</th>
+              <th className="px-4 py-3">Plan</th>
+              <th className="px-4 py-3">Email</th>
+              <th className="px-4 py-3">Payment</th>
+              <th className="px-4 py-3">Activation</th>
               <th className="px-4 py-3">Users</th>
               <th className="px-4 py-3">Backups</th>
-              <th className="px-4 py-3">Type</th>
               <th className="px-4 py-3">Actions</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-border/70">
             {tenants.length === 0 ? (
               <tr>
-                <td colSpan={6} className="px-4 py-6 text-center text-muted-foreground">
+                <td colSpan={8} className="px-4 py-6 text-center text-muted-foreground">
                   No companies found.
                 </td>
               </tr>
@@ -286,19 +288,28 @@ export function CompaniesPanel({ onBackupCreated }: { onBackupCreated?: () => vo
                 <tr key={t.id}>
                   <td className="px-4 py-3">
                     <p className="font-semibold text-foreground">{t.name}</p>
-                    <p className="font-mono text-xs text-muted-foreground">{t.slug}</p>
+                    <p className="font-mono text-xs text-muted-foreground">{t.slug}{t.is_agency ? ' · Agency' : ''}{t.demo_mode ? ' · Demo' : ''}</p>
                   </td>
-                  <td className="px-4 py-3"><StatusPill status={t.status} /></td>
+                  <td className="px-4 py-3 text-xs">
+                    <p className="font-semibold text-foreground">{t.subscription?.planName ?? t.selectedPlanName ?? 'Unassigned'}</p>
+                    {t.subscription && <p className="text-[11px] text-muted-foreground">{t.subscription.billing_interval} · {t.subscription.status}</p>}
+                  </td>
+                  <td className="px-4 py-3"><StatusPill status={t.email_verified ? 'verified' : 'pending_email'} /></td>
+                  <td className="px-4 py-3"><StatusPill status={t.payment_verification_status ?? 'not_started'} /></td>
+                  <td className="px-4 py-3">
+                    <StatusPill status={t.account_activation_status ?? t.status} />
+                    {t.activation_rejection_reason && (
+                      <p className="mt-0.5 max-w-[160px] truncate text-[10px] text-[#BA1A1A]" title={t.activation_rejection_reason}>
+                        {t.activation_rejection_reason}
+                      </p>
+                    )}
+                  </td>
                   <td className="px-4 py-3 font-mono text-xs">{t.memberCount ?? 0}</td>
                   <td className="px-4 py-3">
                     <p className="font-mono text-xs">{t.backupCount ?? 0}</p>
                     {t.lastBackupAt && (
                       <p className="text-[11px] text-muted-foreground">{formatDateTime(t.lastBackupAt)}</p>
                     )}
-                  </td>
-                  <td className="px-4 py-3 text-xs text-muted-foreground">
-                    {t.is_agency ? 'Agency' : 'Business'}
-                    {t.demo_mode ? ' · Demo' : ''}
                   </td>
                   <td className="px-4 py-3">
                     <div className="flex flex-wrap gap-1.5">
@@ -426,7 +437,7 @@ export function CompaniesPanel({ onBackupCreated }: { onBackupCreated?: () => vo
               <p className="text-lg font-bold">{detail.counts.invoices}</p>
             </div>
           </div>
-          <div className="mt-5 grid gap-4 md:grid-cols-2">
+          <div className="mt-5 grid gap-4 md:grid-cols-3">
             <div>
               <h4 className="text-xs font-bold uppercase text-muted-foreground">Users &amp; Roles</h4>
               <ul className="mt-2 divide-y divide-border text-xs">
@@ -438,6 +449,23 @@ export function CompaniesPanel({ onBackupCreated }: { onBackupCreated?: () => vo
                 ))}
                 {detail.members.length === 0 && <li className="py-2 text-muted-foreground">No members assigned.</li>}
               </ul>
+            </div>
+            <div>
+              <h4 className="text-xs font-bold uppercase text-muted-foreground">Subscription History</h4>
+              <ul className="mt-2 divide-y divide-border text-xs">
+                {detail.subscriptions.map((s) => (
+                  <li key={s.id} className="flex items-center justify-between py-1.5">
+                    <span>{s.planName ?? s.plan_id ?? 'Plan'} · {s.billing_interval}</span>
+                    <StatusPill status={s.status} />
+                  </li>
+                ))}
+                {detail.subscriptions.length === 0 && <li className="py-2 text-muted-foreground">No subscriptions yet.</li>}
+              </ul>
+              {detail.tenant.activation_rejection_reason && (
+                <p className="mt-2 rounded bg-[#FFEDE9] p-2 text-[11px] text-[#5D1807]">
+                  Last rejection reason: {detail.tenant.activation_rejection_reason}
+                </p>
+              )}
             </div>
             <div>
               <h4 className="text-xs font-bold uppercase text-muted-foreground">Recent Company Backups</h4>

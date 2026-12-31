@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
 import { requirePermission } from '@/lib/tenancy/context';
+import { requireFeature } from '@/lib/billing/feature-access';
 import { toErrorResponse } from '@/lib/auth/account';
 import { createClient } from '@/lib/supabase/server';
 import { createServiceClient } from '@/lib/supabase/service';
@@ -23,6 +24,7 @@ const HolidaySchema = z.object({
 export async function GET() {
   try {
     const ctx = await requirePermission('bookings:read');
+    await requireFeature('whatsapp_booking', ctx.tenantId);
     const supabase = await createClient();
     const [rulesRes, excRes] = await Promise.all([
       supabase.from('availability_rules').select('*').eq('tenant_id', ctx.tenantId).order('weekday').order('start_hhmm'),
@@ -37,6 +39,7 @@ export async function GET() {
 export async function POST(request: NextRequest) {
   try {
     const ctx = await requirePermission('bookings:configure');
+    await requireFeature('whatsapp_booking', ctx.tenantId);
     const raw = await request.json().catch(() => null);
     const admin = createServiceClient();
 
@@ -81,6 +84,7 @@ export async function POST(request: NextRequest) {
 export async function DELETE(request: NextRequest) {
   try {
     const ctx = await requirePermission('bookings:configure');
+    await requireFeature('whatsapp_booking', ctx.tenantId);
     const kind = request.nextUrl.searchParams.get('kind');
     const id = (request.nextUrl.searchParams.get('id') ?? '').trim();
     if (!z.string().uuid().safeParse(id).success) return NextResponse.json({ error: 'Invalid id' }, { status: 400 });

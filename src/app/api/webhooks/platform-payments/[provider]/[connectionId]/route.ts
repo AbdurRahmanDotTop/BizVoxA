@@ -106,7 +106,7 @@ export async function POST(
   if (refId && isPaid) {
     const { data: intent } = await admin
       .from('platform_payment_intents')
-      .select('id, tenant_id, platform_invoice_id, plan_id, billing_interval, amount_minor, currency, status, is_activation_payment')
+      .select('id, tenant_id, platform_invoice_id, purpose, plan_id, billing_interval, amount_minor, currency, status, is_activation_payment')
       .or(`idempotency_key.eq.${refId},provider_reference_id.eq.${refId}`)
       .maybeSingle();
 
@@ -132,6 +132,7 @@ export async function POST(
         });
       }
 
+      const amountLabel = `${intent.currency} ${(Number(intent.amount_minor) / 100).toFixed(2)}`;
       if (intent.is_activation_payment) {
         await activateTenantAfterVerifiedPayment({
           tenantId: intent.tenant_id,
@@ -139,6 +140,17 @@ export async function POST(
           billingInterval: intent.billing_interval ?? 'monthly',
           source: 'verified_gateway_webhook',
           referenceNote: `${provider}:${String(payloadObj.gid ?? refId)}`,
+          amountLabel,
+        });
+      } else if (intent.purpose === 'subscription' && intent.plan_id) {
+        await activateTenantAfterVerifiedPayment({
+          tenantId: intent.tenant_id,
+          planId: intent.plan_id,
+          billingInterval: intent.billing_interval ?? 'monthly',
+          source: 'verified_gateway_webhook',
+          referenceNote: `${provider}:${String(payloadObj.gid ?? refId)}`,
+          isUpgrade: true,
+          amountLabel,
         });
       }
     }

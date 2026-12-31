@@ -57,6 +57,26 @@ export class ForbiddenError extends Error {
   }
 }
 
+export class PlanUpgradeRequiredError extends Error {
+  readonly status = 403 as const;
+  readonly code = "PLAN_UPGRADE_REQUIRED" as const;
+  constructor(
+    public readonly details: {
+      featureKey: string;
+      featureLabel: string;
+      currentPlanName: string | null;
+      eligiblePlans: Array<{ id: string; code: string; name: string }>;
+    },
+    message?: string
+  ) {
+    super(
+      message ??
+        `${details.featureLabel} is not included in your current plan (${details.currentPlanName ?? "No active plan"}). Upgrade required.`
+    );
+    this.name = "PlanUpgradeRequiredError";
+  }
+}
+
 /**
  * Convert one of the typed errors above (or anything else) into a
  * `NextResponse`. Routes can do:
@@ -70,6 +90,16 @@ export class ForbiddenError extends Error {
  * server internals out of the wire.
  */
 export function toErrorResponse(err: unknown): NextResponse {
+  if (err instanceof PlanUpgradeRequiredError) {
+    return NextResponse.json(
+      {
+        error: err.message,
+        code: err.code,
+        ...err.details,
+      },
+      { status: err.status }
+    );
+  }
   if (err instanceof UnauthorizedError || err instanceof ForbiddenError) {
     return NextResponse.json({ error: err.message }, { status: err.status });
   }

@@ -11,6 +11,7 @@ import {
   Landmark,
   LayoutDashboard,
   LifeBuoy,
+  Mail,
   Menu,
   Plug,
   ScrollText,
@@ -28,6 +29,7 @@ import { FlagsCmsPanel, PlansPanel, SettingsPanel } from './plans-flags-settings
 import { PlatformGatewaysPanel } from './platform-gateways-panel';
 import { BrandingCurrenciesPanel } from './branding-currencies-panel';
 import { EntitlementsPanel } from './entitlements-panel';
+import { EmailTemplatesPanel } from './email-templates-panel';
 import { AuditLogsPanel, IntegrationsPanel, SupportInquiriesPanel } from './ops-integrations-audit-panels';
 import { BackupsPanel } from './backups-panel';
 import { formatBytes, formatDateTime } from './types';
@@ -45,6 +47,7 @@ type TabKey =
   | 'integrations'
   | 'support'
   | 'backups'
+  | 'emails'
   | 'tracking'
   | 'audit';
 
@@ -81,6 +84,7 @@ const NAV_ITEMS: ReadonlyArray<{ key: TabKey; label: string; icon: typeof Layout
   { key: 'integrations', label: 'Integrations', icon: Plug },
   { key: 'support', label: 'Support & Inquiries', icon: LifeBuoy },
   { key: 'backups', label: 'Backups & Recovery', icon: DatabaseBackup },
+  { key: 'emails', label: 'Email Templates', icon: Mail },
   { key: 'tracking', label: 'GTM & Tawk.to', icon: Tag },
   { key: 'audit', label: 'Audit Logs', icon: ScrollText },
 ];
@@ -261,6 +265,7 @@ export function SuperAdminControlCenter({ operatorEmail }: { operatorEmail?: str
           {tab === 'integrations' && <IntegrationsPanel />}
           {tab === 'support' && <SupportInquiriesPanel />}
           {tab === 'backups' && <BackupsPanel />}
+          {tab === 'emails' && <EmailTemplatesPanel />}
           {tab === 'tracking' && <div className="-mt-8"><TrackingTagsAdmin /></div>}
           {tab === 'audit' && <AuditLogsPanel />}
         </main>

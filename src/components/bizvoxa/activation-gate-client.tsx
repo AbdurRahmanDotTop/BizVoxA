@@ -14,6 +14,7 @@ import {
 import { BizVoxaLogo } from '@/components/bizvoxa/bizvoxa-logo';
 import { CurrencySelector } from '@/components/bizvoxa/currency-selector';
 import { useGlobalConfig } from '@/components/bizvoxa/global-config-provider';
+import { createClient } from '@/lib/supabase/client';
 import { GATEWAY_REGISTRY } from '@/lib/payments/registry';
 import { buildUpiDeepLink } from '@/lib/payments/upi-qr';
 import type { PaymentProvider } from '@/lib/payments/adapter';
@@ -26,6 +27,7 @@ interface ActivationData {
     paymentVerificationStatus: string;
     accountActivationStatus: string;
     rejectionReason: string | null;
+    selectedPlanId: string | null;
     canAccessDashboard: boolean;
   } | null;
   userEmail: string;
@@ -58,7 +60,8 @@ export function ActivationGateClient() {
     if (res.ok) {
       const b = (await res.json()) as ActivationData;
       setData(b);
-      if (b.plans[0] && !planId) setPlanId(b.plans[0].id);
+      if (b.activation?.selectedPlanId && !planId) setPlanId(b.activation.selectedPlanId);
+      else if (b.plans[0] && !planId) setPlanId(b.plans[0].id);
       if (b.paymentOptions[0] && !optionId) setOptionId(b.paymentOptions[0].id);
     }
   }, [optionId, planId]);
@@ -70,13 +73,26 @@ export function ActivationGateClient() {
       if (!cancelled && res.ok) {
         const b = (await res.json()) as ActivationData;
         setData(b);
-        if (b.plans[0]) setPlanId(b.plans[0].id);
+        if (b.activation?.selectedPlanId) setPlanId(b.activation.selectedPlanId);
+        else if (b.plans[0]) setPlanId(b.plans[0].id);
         if (b.paymentOptions[0]) setOptionId(b.paymentOptions[0].id);
       }
     }
     void init();
     return () => { cancelled = true; };
   }, []);
+
+  async function handleResendEmail() {
+    if (!data?.userEmail) return;
+    setFeedback(null);
+    const supabase = createClient();
+    const { error } = await supabase.auth.resend({
+      type: 'signup',
+      email: data.userEmail,
+      options: { emailRedirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent('/onboarding/activate')}` },
+    });
+    setFeedback(error ? error.message : `Verification email resent to ${data.userEmail}.`);
+  }
 
   async function handleProofUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -148,12 +164,12 @@ export function ActivationGateClient() {
         </div>
       </div>
 
-      {/* Independent Status Tracker */}
+      {/* 5-step onboarding status tracker */}
       <div className="grid gap-3 sm:grid-cols-3">
         {[
-          { label: '1. Email Verification', ok: Boolean(act?.emailVerified), value: act?.emailVerified ? 'Verified' : 'Pending email link' },
-          { label: '2. Payment Verification', ok: act?.paymentVerificationStatus === 'verified', value: act?.paymentVerificationStatus ?? 'Loading...' },
-          { label: '3. Account Activation', ok: Boolean(act?.canAccessDashboard), value: act?.accountActivationStatus ?? 'Loading...' },
+          { label: 'Step 3 · Email Verification', ok: Boolean(act?.emailVerified), value: act?.emailVerified ? 'Verified' : 'Pending email link' },
+          { label: 'Step 4 · Payment Verification', ok: act?.paymentVerificationStatus === 'verified', value: act?.paymentVerificationStatus ?? 'Loading...' },
+          { label: 'Step 5 · Account Activation', ok: Boolean(act?.canAccessDashboard), value: act?.accountActivationStatus ?? 'Loading...' },
         ].map((step) => (
           <div key={step.label} className={`rounded-xl border p-4 ${step.ok ? 'border-[#006B5C]/40 bg-[#E6F4EE]/60' : 'border-border bg-card'}`}>
             <div className="flex items-center gap-2 text-xs font-semibold text-muted-foreground">
@@ -161,6 +177,11 @@ export function ActivationGateClient() {
               {step.label}
             </div>
             <p className="mt-1.5 font-mono text-sm font-bold text-foreground">{step.value}</p>
+            {step.label.includes('Email') && !act?.emailVerified && (
+              <button type="button" onClick={() => void handleResendEmail()} className="mt-2 text-xs font-semibold text-[#006B5C] hover:underline">
+                Resend verification email
+              </button>
+            )}
           </div>
         ))}
       </div>
@@ -277,7 +298,7 @@ export function ActivationGateClient() {
 
               <button
                 type="submit"
-                disabled={!act?.emailVerified || priceMinor === null || priceMinor === undefined}
+                disabled={priceMinor === null || priceMinor === undefined}
                 className="w-full rounded-lg bg-[#006B5C] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#00584B] disabled:opacity-50"
               >
                 {isManual ? 'Submit Payment for Admin Verification' : 'Proceed to Verified Gateway Payment'}
