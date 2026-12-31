@@ -5,6 +5,9 @@ import Link from 'next/link';
 import { Check, Info } from 'lucide-react';
 import type { BizVoxaAddon, CmsPlan } from '@/lib/cms/catalog';
 import type { PassThroughDisclosure, PlanCode } from '@/lib/billing/entitlements';
+import type { LivePlanPriceEntry } from '@/lib/cms/live-pricing';
+import { useGlobalConfig } from './global-config-provider';
+import { CurrencySelector } from './currency-selector';
 
 export function PricingSection({
   plans,
@@ -14,7 +17,11 @@ export function PricingSection({
   showFullComparison = true,
   hasLivePricing = false,
 }: {
-  plans: readonly (CmsPlan & { monthlyLabel: string; annualLabel: string })[];
+  plans: readonly (CmsPlan & {
+    monthlyLabel: string;
+    annualLabel: string;
+    pricesByCurrency?: Record<string, LivePlanPriceEntry>;
+  })[];
   addons: readonly BizVoxaAddon[];
   passThroughDisclosures: readonly PassThroughDisclosure[];
   comparisonRows: readonly {
@@ -26,81 +33,102 @@ export function PricingSection({
   hasLivePricing?: boolean;
 }) {
   const [interval, setInterval] = useState<'monthly' | 'annual'>('monthly');
+  const { selectedCurrency, pricingRules } = useGlobalConfig();
+
+  const resolvedHasLiveForCurrency = plans.some((p) => {
+    const entry = p.pricesByCurrency?.[selectedCurrency];
+    if (entry) {
+      return !p.isCustomQuote && (entry.monthlyPriceMinor !== null || entry.annualPriceMinor !== null);
+    }
+    return hasLivePricing && p.currency === selectedCurrency;
+  });
 
   return (
     <div className="space-y-12">
-      {/* Billing Toggle */}
+      {/* Status Banner + Global Currency Switcher + Billing Toggle */}
       <div className="flex flex-wrap items-center justify-between gap-4">
-        {hasLivePricing ? (
+        {resolvedHasLiveForCurrency ? (
           <p className="inline-flex items-center gap-2 rounded-full border border-[#006B5C]/25 bg-[#E6F4EE] px-3.5 py-1.5 text-xs font-semibold text-[#00473D]">
             <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>Live owner-managed pricing — pass-through fees billed separately.</span>
+            <span>Live owner-managed {selectedCurrency} pricing — pass-through fees billed separately.</span>
           </p>
         ) : (
           <p className="inline-flex items-center gap-2 rounded-full border border-[#9A4430]/25 bg-[#FFEDE9] px-3.5 py-1.5 text-xs font-semibold text-[#5D1807]">
             <Info className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>CMS-managed placeholders — final rupee rates awaiting owner approval.</span>
+            <span>CMS-managed placeholders ({selectedCurrency}) — final rates awaiting owner approval.</span>
           </p>
         )}
 
-        <div
-          role="group"
-          aria-label="Billing interval"
-          className="inline-flex rounded-lg border border-border bg-card p-1"
-        >
-          <button
-            type="button"
-            aria-pressed={interval === 'monthly'}
-            onClick={() => setInterval('monthly')}
-            className={`rounded-md px-3.5 py-1.5 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-[#008673] ${
-              interval === 'monthly'
-                ? 'bg-[#006B5C] text-white'
-                : 'text-[#475467] hover:bg-muted'
-            }`}
+        <div className="flex flex-wrap items-center gap-2.5">
+          {pricingRules.allowUserCurrencySwitch && (
+            <CurrencySelector compact ariaLabel="Pricing display currency" />
+          )}
+
+          <div
+            role="group"
+            aria-label="Billing interval"
+            className="inline-flex rounded-lg border border-border bg-card p-1"
           >
-            Monthly
-          </button>
-          <button
-            type="button"
-            aria-pressed={interval === 'annual'}
-            onClick={() => setInterval('annual')}
-            className={`rounded-md px-3.5 py-1.5 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-[#008673] ${
-              interval === 'annual'
-                ? 'bg-[#006B5C] text-white'
-                : 'text-[#475467] hover:bg-muted'
-            }`}
-          >
-            Annual
-          </button>
+            <button
+              type="button"
+              aria-pressed={interval === 'monthly'}
+              onClick={() => setInterval('monthly')}
+              className={`rounded-md px-3.5 py-1.5 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-[#008673] ${
+                interval === 'monthly'
+                  ? 'bg-[#006B5C] text-white'
+                  : 'text-[#475467] hover:bg-muted'
+              }`}
+            >
+              Monthly
+            </button>
+            <button
+              type="button"
+              aria-pressed={interval === 'annual'}
+              onClick={() => setInterval('annual')}
+              className={`rounded-md px-3.5 py-1.5 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-[#008673] ${
+                interval === 'annual'
+                  ? 'bg-[#006B5C] text-white'
+                  : 'text-[#475467] hover:bg-muted'
+              }`}
+            >
+              Annual
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* All 5 Plan Cards (incl. Enterprise) */}
+      {/* All Plan Cards */}
       <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
-        {plans.map((plan) => (
-          <div
-            key={plan.code}
-            className={`flex flex-col rounded-xl border bg-card p-5 ${
-              plan.highlighted
-                ? 'border-[#008673] ring-1 ring-[#008673]/30'
-                : 'border-border'
-            }`}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-lg font-bold text-[#101828]">{plan.name}</h3>
-              {plan.highlighted && (
-                <span className="rounded-full bg-[#E6F4EE] px-2 py-0.5 text-[11px] font-semibold text-[#005144]">
-                  Popular tier
-                </span>
-              )}
-            </div>
-            <p className="mt-2 min-h-[40px] text-xs leading-5 text-[#475467]">
-              {plan.description}
-            </p>
-            <p className="mt-4 font-mono text-sm font-semibold text-[#101828]">
-              {interval === 'monthly' ? plan.monthlyLabel : plan.annualLabel}
-            </p>
-            <p className="mt-1 text-[11px] text-[#667085]">{plan.priceNote}</p>
+        {plans.map((plan) => {
+          const curEntry = plan.pricesByCurrency?.[selectedCurrency];
+          const displayLabel = curEntry
+            ? (interval === 'monthly' ? curEntry.monthlyLabel : curEntry.annualLabel)
+            : (interval === 'monthly' ? plan.monthlyLabel : plan.annualLabel);
+
+          return (
+            <div
+              key={plan.code}
+              className={`flex flex-col rounded-xl border bg-card p-5 ${
+                plan.highlighted
+                  ? 'border-[#008673] ring-1 ring-[#008673]/30'
+                  : 'border-border'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-lg font-bold text-[#101828]">{plan.name}</h3>
+                {plan.highlighted && (
+                  <span className="rounded-full bg-[#E6F4EE] px-2 py-0.5 text-[11px] font-semibold text-[#005144]">
+                    Popular tier
+                  </span>
+                )}
+              </div>
+              <p className="mt-2 min-h-[40px] text-xs leading-5 text-[#475467]">
+                {plan.description}
+              </p>
+              <p className="mt-4 font-mono text-sm font-semibold text-[#101828]">
+                {displayLabel}
+              </p>
+              <p className="mt-1 text-[11px] text-[#667085]">{pricingRules.taxDisplayNote || plan.priceNote}</p>
 
             <ul className="mt-5 flex-1 space-y-2.5 text-xs text-[#182230]">
               {plan.quotas.map((q) => (
@@ -111,18 +139,19 @@ export function PricingSection({
               ))}
             </ul>
 
-            <Link
-              href={plan.isCustomQuote ? '/contact' : '/signup'}
-              className={`mt-6 inline-flex items-center justify-center rounded-lg px-4 py-2 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#008673] ${
-                plan.highlighted
-                  ? 'bg-[#006B5C] text-white hover:bg-[#00584B]'
-                  : 'border border-border bg-card text-[#101828] hover:bg-muted'
-              }`}
-            >
-              {plan.isCustomQuote ? 'Talk to Sales' : 'Get Started'}
-            </Link>
-          </div>
-        ))}
+              <Link
+                href={plan.isCustomQuote ? '/contact' : '/signup'}
+                className={`mt-6 inline-flex items-center justify-center rounded-lg px-4 py-2 text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#008673] ${
+                  plan.highlighted
+                    ? 'bg-[#006B5C] text-white hover:bg-[#00584B]'
+                    : 'border border-border bg-card text-[#101828] hover:bg-muted'
+                }`}
+              >
+                {plan.isCustomQuote ? 'Talk to Sales' : 'Get Started'}
+              </Link>
+            </div>
+          );
+        })}
       </div>
 
       {/* Strictly Separated Third-Party Pass-Through vs BizVoxa Add-ons */}

@@ -4,6 +4,9 @@ import { useCallback, useEffect, useState } from 'react';
 import { CalendarDays, CheckCircle2, Layers, RefreshCw, Users } from 'lucide-react';
 import { BookingQrPreview } from '@/components/bizvoxa/booking-qr-preview';
 import { StatusBadge } from '@/components/bizvoxa/status-badge';
+import { useGlobalConfig } from '@/components/bizvoxa/global-config-provider';
+import { CurrencySelector } from '@/components/bizvoxa/currency-selector';
+import { toMinorUnits } from '@/lib/currency/global';
 
 interface ServiceRow {
   id: string;
@@ -34,6 +37,7 @@ interface BookingRow {
 }
 
 export function BookingsConsole() {
+  const { currencies, defaultCurrency, selectedCurrency, formatMinor } = useGlobalConfig();
   const [services, setServices] = useState<ServiceRow[]>([]);
   const [resources, setResources] = useState<ResourceRow[]>([]);
   const [bookings, setBookings] = useState<BookingRow[]>([]);
@@ -42,6 +46,7 @@ export function BookingsConsole() {
 
   const [serviceName, setServiceName] = useState('');
   const [servicePriceInr, setServicePriceInr] = useState('500');
+  const [serviceCurrency, setServiceCurrency] = useState(selectedCurrency || defaultCurrency);
   const [serviceDuration, setServiceDuration] = useState('30');
   const [servicePaymentMode, setServicePaymentMode] = useState('none');
 
@@ -126,8 +131,8 @@ export function BookingsConsole() {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         name: serviceName,
-        priceMinor: Math.max(0, Math.round(Number(servicePriceInr || '0') * 100)),
-        currency: 'INR',
+        priceMinor: Math.max(0, toMinorUnits(servicePriceInr || '0', serviceCurrency, currencies)),
+        currency: serviceCurrency,
         durationMinutes: Number(serviceDuration || '30'),
         paymentMode: servicePaymentMode,
       }),
@@ -248,14 +253,26 @@ export function BookingsConsole() {
               />
             </label>
             <label className="text-xs font-medium text-foreground">
-              Price (INR)
+              Price ({serviceCurrency})
               <input
                 type="number"
                 min={0}
+                step="0.01"
                 value={servicePriceInr}
                 onChange={(e) => setServicePriceInr(e.target.value)}
                 className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 text-sm text-foreground"
               />
+            </label>
+            <label className="text-xs font-medium text-foreground">
+              Currency
+              <div className="mt-1">
+                <CurrencySelector
+                  value={serviceCurrency}
+                  onChange={setServiceCurrency}
+                  ariaLabel="Service currency"
+                  className="w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-sm text-foreground"
+                />
+              </div>
             </label>
             <label className="text-xs font-medium text-foreground">
               Duration (mins)
@@ -307,7 +324,7 @@ export function BookingsConsole() {
                     </p>
                   </div>
                   <span className="font-mono text-xs text-foreground">
-                    {s.currency} {(s.price_minor / 100).toFixed(2)}
+                    {formatMinor(s.price_minor, s.currency)}
                   </span>
                 </li>
               ))
@@ -416,7 +433,7 @@ export function BookingsConsole() {
                     <td className="py-2.5 pr-4 font-mono text-xs text-foreground">{b.starts_at}</td>
                     <td className="py-2.5 pr-4 font-mono text-xs text-foreground">{b.status}</td>
                     <td className="py-2.5 pr-4 font-mono text-xs text-foreground">
-                      {b.currency} {(b.price_minor / 100).toFixed(2)}
+                      {formatMinor(b.price_minor, b.currency)}
                     </td>
                     <td className="flex flex-wrap gap-1.5 py-2.5">
                       <button

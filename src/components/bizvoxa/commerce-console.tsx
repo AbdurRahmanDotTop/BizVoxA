@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Package, RefreshCw, ShoppingBag } from 'lucide-react';
 import { StatusBadge } from '@/components/bizvoxa/status-badge';
+import { useGlobalConfig } from '@/components/bizvoxa/global-config-provider';
 
 interface ProductRow {
   id: string;
@@ -21,6 +22,7 @@ interface OrderRow {
 }
 
 export function CommerceConsole() {
+  const { formatMinor } = useGlobalConfig();
   const [products, setProducts] = useState<ProductRow[]>([]);
   const [orders, setOrders] = useState<OrderRow[]>([]);
   const [name, setName] = useState('');
@@ -184,7 +186,7 @@ export function CommerceConsole() {
                 <li key={o.id} className="flex items-center justify-between py-2.5">
                   <span className="font-mono text-xs text-foreground">{o.status}</span>
                   <span className="font-mono text-xs text-foreground">
-                    {o.currency} {(o.total_minor / 100).toFixed(2)}
+                    {formatMinor(o.total_minor, o.currency)}
                   </span>
                 </li>
               ))

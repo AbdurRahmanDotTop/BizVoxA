@@ -16,6 +16,9 @@ import {
   XCircle,
 } from 'lucide-react';
 import { StatusBadge } from '@/components/bizvoxa/status-badge';
+import { useGlobalConfig } from '@/components/bizvoxa/global-config-provider';
+import { CurrencySelector } from '@/components/bizvoxa/currency-selector';
+import { toMinorUnits } from '@/lib/currency/global';
 import { ALL_PAYMENT_PROVIDERS, GATEWAY_REGISTRY } from '@/lib/payments/registry';
 import type { PaymentProvider } from '@/lib/payments/adapter';
 
@@ -98,6 +101,7 @@ interface PlatformBillingSummary {
 type PayTab = 'overview' | 'gateways' | 'customer-plans' | 'offline-refunds' | 'invoices';
 
 export function PaymentsConsole() {
+  const { currencies, defaultCurrency, selectedCurrency, formatMinor } = useGlobalConfig();
   const [tab, setTab] = useState<PayTab>('overview');
   const [gateways, setGateways] = useState<TenantGatewayRow[]>([]);
   const [customerPlans, setCustomerPlans] = useState<CustomerPlanRow[]>([]);
@@ -112,7 +116,7 @@ export function PaymentsConsole() {
   // Payment link/intent form
   const [customerName, setCustomerName] = useState('');
   const [amountInr, setAmountInr] = useState('1000');
-  const [currency, setCurrency] = useState('INR');
+  const [currency, setCurrency] = useState(selectedCurrency || defaultCurrency);
   const [provider, setProvider] = useState<PaymentProvider>('razorpay');
   const [selectedConnId, setSelectedConnId] = useState('');
   const [offlineRef, setOfflineRef] = useState('');
@@ -130,7 +134,7 @@ export function PaymentsConsole() {
   const [cpCode, setCpCode] = useState('');
   const [cpName, setCpName] = useState('');
   const [cpPrice, setCpPrice] = useState('999');
-  const [cpCurrency, setCpCurrency] = useState('INR');
+  const [cpCurrency, setCpCurrency] = useState(selectedCurrency || defaultCurrency);
   const [cpInterval, setCpInterval] = useState<'one_time' | 'monthly' | 'quarterly' | 'annual'>('one_time');
 
   // Offline verify notes + refund form
@@ -141,6 +145,7 @@ export function PaymentsConsole() {
 
   // Invoice form
   const [invCustomer, setInvCustomer] = useState('');
+  const [invCurrency, setInvCurrency] = useState(selectedCurrency || defaultCurrency);
   const [invSubtotalInr, setInvSubtotalInr] = useState('1000');
   const [invTaxBps, setInvTaxBps] = useState('0');
   const [invSellerState, setInvSellerState] = useState('MH');
@@ -211,7 +216,7 @@ export function PaymentsConsole() {
       body: JSON.stringify({
         purposeType: 'manual',
         connectionId: selectedConnId || undefined,
-        amountMinor: Math.max(100, Math.round(Number(amountInr || '0') * 100)),
+        amountMinor: Math.max(1, toMinorUnits(amountInr || '0', currency, currencies)),
         currency: currency.toUpperCase(),
         provider,
         customerName,
@@ -273,7 +278,7 @@ export function PaymentsConsole() {
       body: JSON.stringify({
         code: cpCode,
         name: cpName,
-        priceMinor: Math.max(0, Math.round(Number(cpPrice || '0') * 100)),
+        priceMinor: Math.max(0, toMinorUnits(cpPrice || '0', cpCurrency, currencies)),
         currency: cpCurrency.toUpperCase(),
         billingInterval: cpInterval,
       }),
@@ -330,12 +335,12 @@ export function PaymentsConsole() {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         customerName: invCustomer,
-        subtotalMinor: Math.max(0, Math.round(Number(invSubtotalInr || '0') * 100)),
+        subtotalMinor: Math.max(0, toMinorUnits(invSubtotalInr || '0', invCurrency, currencies)),
         taxRateBps: Number(invTaxBps || '0'),
         sellerStateCode: invSellerState,
         placeOfSupplyStateCode: invSupplyState,
         isGstInvoice: invIsGst,
-        currency: 'INR',
+        currency: invCurrency,
       }),
     });
     const body = (await res.json().catch(() => ({}))) as { error?: string };
@@ -428,7 +433,9 @@ export function PaymentsConsole() {
             </label>
             <label className="text-xs font-medium text-foreground">
               Currency
-              <input maxLength={3} value={currency} onChange={(e) => setCurrency(e.target.value.toUpperCase())} className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-sm" />
+              <div className="mt-1">
+                <CurrencySelector value={currency} onChange={setCurrency} ariaLabel="Payment link currency" className="w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-sm" />
+              </div>
             </label>
             <label className="text-xs font-medium text-foreground">
               Payment Method / Gateway
@@ -473,7 +480,7 @@ export function PaymentsConsole() {
                     <p className="font-mono text-xs font-semibold text-foreground">{p.status}</p>
                     <p className="text-xs text-muted-foreground">{p.purpose_type} · {p.id.slice(0, 8)}</p>
                   </div>
-                  <span className="font-mono text-xs text-foreground">{p.currency} {(p.amount_minor / 100).toFixed(2)}</span>
+                  <span className="font-mono text-xs text-foreground">{formatMinor(p.amount_minor, p.currency)}</span>
                 </li>
               ))
             )}
@@ -582,7 +589,7 @@ export function PaymentsConsole() {
             <input required value={cpCode} onChange={(e) => setCpCode(e.target.value.toLowerCase())} placeholder="code (e.g. vip-pass)" className="rounded-md border border-border bg-background px-3 py-2 font-mono text-xs" />
             <input required value={cpName} onChange={(e) => setCpName(e.target.value)} placeholder="Plan Name" className="rounded-md border border-border bg-background px-3 py-2 text-xs" />
             <input required type="number" min={0} step="0.01" value={cpPrice} onChange={(e) => setCpPrice(e.target.value)} placeholder="Price" className="rounded-md border border-border bg-background px-3 py-2 text-xs" />
-            <input required maxLength={3} value={cpCurrency} onChange={(e) => setCpCurrency(e.target.value.toUpperCase())} placeholder="INR" className="rounded-md border border-border bg-background px-3 py-2 font-mono text-xs" />
+            <CurrencySelector value={cpCurrency} onChange={setCpCurrency} ariaLabel="Customer plan currency" className="rounded-md border border-border bg-background px-3 py-2 font-mono text-xs" />
             <select aria-label="Customer plan billing interval" value={cpInterval} onChange={(e) => setCpInterval(e.target.value as typeof cpInterval)} className="rounded-md border border-border bg-background px-3 py-2 text-xs">
               <option value="one_time">One-time</option>
               <option value="monthly">Monthly</option>
@@ -604,7 +611,7 @@ export function PaymentsConsole() {
                     <p className="font-mono text-[11px] text-muted-foreground">{cp.code} · {cp.billing_interval}</p>
                   </div>
                   <div className="flex items-center gap-2">
-                    <span className="font-mono">{cp.currency} {(cp.price_minor / 100).toFixed(2)}</span>
+                    <span className="font-mono">{formatMinor(cp.price_minor, cp.currency)}</span>
                     <button type="button" aria-label={`Delete ${cp.name}`} onClick={() => void fetch(`/api/v1/payments/customer-plans?id=${encodeURIComponent(cp.id)}`, { method: 'DELETE' }).then(() => loadAll())} className="rounded border border-border p-1 text-[#BA1A1A]"><Trash2 className="h-3 w-3" aria-hidden="true" /></button>
                   </div>
                 </li>
@@ -672,8 +679,13 @@ export function PaymentsConsole() {
               Customer / legal name
               <input required minLength={2} value={invCustomer} onChange={(e) => setInvCustomer(e.target.value)} placeholder="Customer or business name" className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 text-sm" />
             </label>
-            <label className="text-xs font-medium text-foreground">Subtotal (INR)
-              <input type="number" min={0} value={invSubtotalInr} onChange={(e) => setInvSubtotalInr(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 text-sm" />
+            <label className="text-xs font-medium text-foreground">Subtotal ({invCurrency})
+              <input type="number" min={0} step="0.01" value={invSubtotalInr} onChange={(e) => setInvSubtotalInr(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 text-sm" />
+            </label>
+            <label className="text-xs font-medium text-foreground">Currency
+              <div className="mt-1">
+                <CurrencySelector value={invCurrency} onChange={setInvCurrency} ariaLabel="Invoice currency" className="w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-sm" />
+              </div>
             </label>
             <label className="text-xs font-medium text-foreground">Tax rate (bps, e.g. 1800 = 18%)
               <input type="number" min={0} max={5000} value={invTaxBps} onChange={(e) => setInvTaxBps(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 text-sm" />
@@ -696,7 +708,7 @@ export function PaymentsConsole() {
             ) : invoices.map((inv) => (
               <li key={inv.id} className="flex items-center justify-between py-2.5">
                 <div><p className="font-mono text-xs font-semibold">{inv.invoice_number}</p><p className="text-xs text-muted-foreground">{inv.customer_name}</p></div>
-                <span className="font-mono text-xs">{inv.currency} {(inv.total_minor / 100).toFixed(2)}</span>
+                <span className="font-mono text-xs">{formatMinor(inv.total_minor, inv.currency)}</span>
               </li>
             ))}
           </ul>

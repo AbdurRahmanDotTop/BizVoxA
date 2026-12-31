@@ -1,8 +1,10 @@
 import type { Metadata } from 'next';
+import { cookies } from 'next/headers';
 import Link from 'next/link';
 import { ArrowRight, CheckCircle2, Layers, ShieldCheck, Zap } from 'lucide-react';
 import { BIZVOXA_BUSINESS } from '@/lib/cms/catalog';
 import { getLivePublicPricingPayload } from '@/lib/cms/live-pricing';
+import { CURRENCY_COOKIE_NAME } from '@/lib/currency/global';
 import { StatusBadge } from '@/components/bizvoxa/status-badge';
 import { BookingQrPreview } from '@/components/bizvoxa/booking-qr-preview';
 import { PricingSection } from '@/components/bizvoxa/pricing-section';
@@ -18,7 +20,8 @@ export const metadata: Metadata = {
 };
 
 export default async function HomePage() {
-  const cms = await getLivePublicPricingPayload();
+  const cookieStore = await cookies();
+  const cms = await getLivePublicPricingPayload(cookieStore.get(CURRENCY_COOKIE_NAME)?.value);
 
   const jsonLd = {
     '@context': 'https://schema.org',

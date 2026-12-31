@@ -2,7 +2,19 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { CreditCard, Flag, Pencil, Plus, RefreshCw, Settings, Trash2 } from 'lucide-react';
+import { useGlobalConfig } from '@/components/bizvoxa/global-config-provider';
+import { CurrencySelector } from '@/components/bizvoxa/currency-selector';
+import { fromMinorUnits, toMinorUnits } from '@/lib/currency/global';
 import { StatusPill, type TenantRow } from './types';
+
+interface PlanPriceRow {
+  id: string;
+  plan_id: string;
+  currency_code: string;
+  monthly_price_minor: number | null;
+  annual_price_minor: number | null;
+  is_active: boolean;
+}
 
 interface PlanRow {
   id: string;
@@ -26,23 +38,26 @@ interface SubscriptionRow {
 }
 
 export function PlansPanel() {
+  const { currencies, defaultCurrency, formatMinor } = useGlobalConfig();
   const [plans, setPlans] = useState<PlanRow[]>([]);
+  const [planPrices, setPlanPrices] = useState<PlanPriceRow[]>([]);
   const [subs, setSubs] = useState<SubscriptionRow[]>([]);
   const [tenants, setTenants] = useState<TenantRow[]>([]);
   const [feedback, setFeedback] = useState<string | null>(null);
 
   const [code, setCode] = useState('');
   const [name, setName] = useState('');
+  const [createCurrency, setCreateCurrency] = useState(defaultCurrency);
   const [monthlyInr, setMonthlyInr] = useState('');
   const [annualInr, setAnnualInr] = useState('');
 
-  // Inline Edit Plan modal/card state
+  // Inline Edit Plan + per-currency price matrix state
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
   const [editDesc, setEditDesc] = useState('');
   const [editMonthly, setEditMonthly] = useState('');
   const [editAnnual, setEditAnnual] = useState('');
-  const [editCurrency, setEditCurrency] = useState('INR');
+  const [editCurrency, setEditCurrency] = useState(defaultCurrency);
   const [editCustomQuote, setEditCustomQuote] = useState(false);
   const [editPublic, setEditPublic] = useState(true);
   const [editActive, setEditActive] = useState(true);
@@ -53,8 +68,9 @@ export function PlansPanel() {
   const [subInterval, setSubInterval] = useState('monthly');
 
   const load = useCallback(async () => {
-    const [pRes, tRes] = await Promise.all([
+    const [pRes, ppRes, tRes] = await Promise.all([
       fetch('/api/admin/plans', { cache: 'no-store' }),
+      fetch('/api/admin/plan-prices', { cache: 'no-store' }),
       fetch('/api/admin/tenants', { cache: 'no-store' }),
     ]);
     if (pRes.ok) {
@@ -62,14 +78,18 @@ export function PlansPanel() {
       setPlans(b.data ?? []);
       setSubs(b.subscriptions ?? []);
     }
+    if (ppRes.ok) {
+      setPlanPrices(((await ppRes.json()) as { data?: PlanPriceRow[] }).data ?? []);
+    }
     if (tRes.ok) setTenants(((await tRes.json()) as { data?: TenantRow[] }).data ?? []);
   }, []);
 
   useEffect(() => {
     let cancelled = false;
     async function init() {
-      const [pRes, tRes] = await Promise.all([
+      const [pRes, ppRes, tRes] = await Promise.all([
         fetch('/api/admin/plans', { cache: 'no-store' }),
+        fetch('/api/admin/plan-prices', { cache: 'no-store' }),
         fetch('/api/admin/tenants', { cache: 'no-store' }),
       ]);
       if (cancelled) return;
@@ -77,6 +97,9 @@ export function PlansPanel() {
         const b = (await pRes.json()) as { data?: PlanRow[]; subscriptions?: SubscriptionRow[] };
         setPlans(b.data ?? []);
         setSubs(b.subscriptions ?? []);
+      }
+      if (ppRes.ok) {
+        setPlanPrices(((await ppRes.json()) as { data?: PlanPriceRow[] }).data ?? []);
       }
       if (tRes.ok) setTenants(((await tRes.json()) as { data?: TenantRow[] }).data ?? []);
     }
@@ -93,9 +116,9 @@ export function PlansPanel() {
       body: JSON.stringify({
         code,
         name,
-        monthlyPriceMinor: monthlyInr ? Math.round(Number(monthlyInr) * 100) : null,
-        annualPriceMinor: annualInr ? Math.round(Number(annualInr) * 100) : null,
-        currency: 'INR',
+        monthlyPriceMinor: monthlyInr.trim() ? toMinorUnits(monthlyInr, createCurrency, currencies) : null,
+        annualPriceMinor: annualInr.trim() ? toMinorUnits(annualInr, createCurrency, currencies) : null,
+        currency: createCurrency,
       }),
     });
     const body = (await res.json().catch(() => ({}))) as { error?: string };
@@ -104,7 +127,7 @@ export function PlansPanel() {
       return;
     }
     setCode(''); setName(''); setMonthlyInr(''); setAnnualInr('');
-    setFeedback('Plan created.');
+    setFeedback(`Plan created with ${createCurrency} currency.`);
     await load();
   }
 
@@ -117,40 +140,63 @@ export function PlansPanel() {
     if (res.ok) { setFeedback(`Plan ${p.name} updated.`); await load(); }
   }
 
+  function loadCurrencyPricesIntoForm(plan: PlanRow, curCode: string) {
+    const explicit = planPrices.find((pp) => pp.plan_id === plan.id && pp.currency_code === curCode);
+    const monthlyMinor = explicit ? explicit.monthly_price_minor : (plan.currency === curCode ? plan.monthly_price_minor : null);
+    const annualMinor = explicit ? explicit.annual_price_minor : (plan.currency === curCode ? plan.annual_price_minor : null);
+    setEditCurrency(curCode);
+    setEditMonthly(monthlyMinor === null ? '' : String(fromMinorUnits(monthlyMinor, curCode, currencies)));
+    setEditAnnual(annualMinor === null ? '' : String(fromMinorUnits(annualMinor, curCode, currencies)));
+  }
+
   function startEditPlan(p: PlanRow) {
     setEditingId(p.id);
     setEditName(p.name);
     setEditDesc(p.description ?? '');
-    setEditMonthly(p.monthly_price_minor === null ? '' : String(p.monthly_price_minor / 100));
-    setEditAnnual(p.annual_price_minor === null ? '' : String(p.annual_price_minor / 100));
-    setEditCurrency(p.currency || 'INR');
     setEditCustomQuote(p.is_custom_quote);
     setEditPublic(p.is_public);
     setEditActive(p.is_active);
+    loadCurrencyPricesIntoForm(p, defaultCurrency || p.currency);
   }
 
   async function saveEditedPlan(e: React.FormEvent) {
     e.preventDefault();
     if (!editingId) return;
     setFeedback(null);
-    const res = await fetch(`/api/admin/plans/${editingId}`, {
-      method: 'PATCH',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        name: editName,
-        description: editDesc,
-        monthlyPriceMinor: editMonthly.trim() === '' ? null : Math.round(Number(editMonthly) * 100),
-        annualPriceMinor: editAnnual.trim() === '' ? null : Math.round(Number(editAnnual) * 100),
-        currency: editCurrency.toUpperCase(),
-        isCustomQuote: editCustomQuote,
-        isPublic: editPublic,
-        isActive: editActive,
+    const mMinor = editMonthly.trim() === '' ? null : toMinorUnits(editMonthly, editCurrency, currencies);
+    const aMinor = editAnnual.trim() === '' ? null : toMinorUnits(editAnnual, editCurrency, currencies);
+
+    const [metaRes, priceRes] = await Promise.all([
+      fetch(`/api/admin/plans/${editingId}`, {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: editName,
+          description: editDesc,
+          isCustomQuote: editCustomQuote,
+          isPublic: editPublic,
+          isActive: editActive,
+        }),
       }),
-    });
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    if (!res.ok) { setFeedback(body.error ?? 'Could not update plan.'); return; }
+      fetch('/api/admin/plan-prices', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          planId: editingId,
+          currencyCode: editCurrency,
+          monthlyPriceMinor: mMinor,
+          annualPriceMinor: aMinor,
+          isActive: true,
+        }),
+      }),
+    ]);
+
+    if (!metaRes.ok || !priceRes.ok) {
+      setFeedback('Could not update plan metadata or currency pricing.');
+      return;
+    }
     setEditingId(null);
-    setFeedback('Plan updated — live changes now reflect on /pricing and / homepage.');
+    setFeedback(`Saved ${editCurrency} pricing for ${editName} — live on /pricing & / homepage!`);
     await load();
   }
 
@@ -200,8 +246,8 @@ export function PlansPanel() {
             {plans.map((p) => (
               <tr key={p.id}>
                 <td className="px-4 py-2.5"><p className="font-semibold">{p.name}</p><p className="font-mono text-xs text-muted-foreground">{p.code}</p></td>
-                <td className="px-4 py-2.5 font-mono text-xs">{p.is_custom_quote ? 'Custom quote' : p.monthly_price_minor === null ? 'Pending owner' : `${p.currency} ${(p.monthly_price_minor / 100).toFixed(2)}`}</td>
-                <td className="px-4 py-2.5 font-mono text-xs">{p.is_custom_quote ? 'Custom quote' : p.annual_price_minor === null ? 'Pending owner' : `${p.currency} ${(p.annual_price_minor / 100).toFixed(2)}`}</td>
+                <td className="px-4 py-2.5 font-mono text-xs">{p.is_custom_quote ? 'Custom quote' : p.monthly_price_minor === null ? 'Pending owner' : formatMinor(p.monthly_price_minor, p.currency)}</td>
+                <td className="px-4 py-2.5 font-mono text-xs">{p.is_custom_quote ? 'Custom quote' : p.annual_price_minor === null ? 'Pending owner' : formatMinor(p.annual_price_minor, p.currency)}</td>
                 <td className="px-4 py-2.5"><StatusPill status={p.is_active ? 'active' : 'disabled'} /></td>
                 <td className="px-4 py-2.5">
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -247,8 +293,19 @@ export function PlansPanel() {
             <input type="number" step="0.01" min={0} value={editAnnual} onChange={(e) => setEditAnnual(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-sm" />
           </label>
           <label className="text-xs font-medium">
-            Currency (ISO 3-letter)
-            <input maxLength={3} value={editCurrency} onChange={(e) => setEditCurrency(e.target.value.toUpperCase())} className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-sm" />
+            Currency (Active Platform Currencies)
+            <div className="mt-1">
+              <CurrencySelector
+                value={editCurrency}
+                ariaLabel="Plan edit currency"
+                onChange={(nextCur) => {
+                  const planObj = plans.find((x) => x.id === editingId);
+                  if (planObj) loadCurrencyPricesIntoForm(planObj, nextCur);
+                  else setEditCurrency(nextCur);
+                }}
+                className="w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-sm"
+              />
+            </div>
           </label>
           <label className="sm:col-span-2 text-xs font-medium">
             Description
@@ -273,8 +330,16 @@ export function PlansPanel() {
           <h3 className="sm:col-span-2 flex items-center gap-1.5 text-sm font-bold"><Plus className="h-4 w-4 text-[#006B5C]" />Create New Plan</h3>
           <input required value={code} onChange={(e) => setCode(e.target.value.toLowerCase())} placeholder="code (e.g. pro-plus)" className="rounded-md border border-border bg-background px-3 py-2 font-mono text-sm" />
           <input required value={name} onChange={(e) => setName(e.target.value)} placeholder="Plan Name" className="rounded-md border border-border bg-background px-3 py-2 text-sm" />
-          <input type="number" value={monthlyInr} onChange={(e) => setMonthlyInr(e.target.value)} placeholder="Monthly INR (blank=pending)" className="rounded-md border border-border bg-background px-3 py-2 text-sm" />
-          <input type="number" value={annualInr} onChange={(e) => setAnnualInr(e.target.value)} placeholder="Annual INR (blank=pending)" className="rounded-md border border-border bg-background px-3 py-2 text-sm" />
+          <div className="sm:col-span-2">
+            <CurrencySelector
+              value={createCurrency}
+              onChange={setCreateCurrency}
+              ariaLabel="New plan currency"
+              className="w-full rounded-md border border-border bg-background px-3 py-2 font-mono text-xs"
+            />
+          </div>
+          <input type="number" step="0.01" value={monthlyInr} onChange={(e) => setMonthlyInr(e.target.value)} placeholder={`Monthly ${createCurrency} (blank=pending)`} className="rounded-md border border-border bg-background px-3 py-2 text-sm" />
+          <input type="number" step="0.01" value={annualInr} onChange={(e) => setAnnualInr(e.target.value)} placeholder={`Annual ${createCurrency} (blank=pending)`} className="rounded-md border border-border bg-background px-3 py-2 text-sm" />
           <button type="submit" className="sm:col-span-2 rounded-md bg-[#006B5C] px-4 py-2 text-sm font-semibold text-white">Create Plan</button>
         </form>
 

@@ -66,6 +66,31 @@ vi.mock('@/lib/supabase/service', () => ({
       if (table === 'payment_webhook_events') {
         return { insert: mockTenantWebhookInsert.mockResolvedValue({ error: null }) };
       }
+      if (table === 'plan_prices') {
+        return {
+          select: () => ({
+            eq: async () => ({ data: [], error: null }),
+          }),
+        };
+      }
+      if (table === 'currencies') {
+        return {
+          select: () => ({
+            order: () => ({
+              order: async () => ({ data: [], error: null }),
+            }),
+          }),
+        };
+      }
+      if (table === 'platform_settings') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({ data: null, error: null }),
+            }),
+          }),
+        };
+      }
       if (table === 'plans') {
         return {
           select: () => ({
@@ -74,6 +99,7 @@ vi.mock('@/lib/supabase/service', () => ({
                 order: async () => ({
                   data: [
                     {
+                      id: 'plan-starter-1',
                       code: 'starter',
                       name: 'Starter',
                       description: 'Live Starter Plan',
@@ -207,7 +233,9 @@ describe('Dual Pricing & 7-Gateway Isolation Guarantees', () => {
     const payload = await getLivePublicPricingPayload();
     expect(payload.source).toBe('database');
     expect(payload.hasLivePricing).toBe(true);
-    expect(payload.plans[0].monthlyLabel).toBe('INR 999 / mo');
-    expect(payload.plans[0].annualLabel).toBe('INR 9,990 / yr');
+    expect(payload.plans[0].monthlyLabel).toContain('999');
+    expect(payload.plans[0].monthlyLabel).toContain('₹');
+    expect(payload.plans[0].annualLabel).toContain('9,990');
+    expect(payload.plans[0].annualLabel).toContain('₹');
   });
 });

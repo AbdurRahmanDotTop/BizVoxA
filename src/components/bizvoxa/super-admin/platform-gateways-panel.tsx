@@ -14,6 +14,9 @@ import {
 } from 'lucide-react';
 import { GATEWAY_REGISTRY, ALL_PAYMENT_PROVIDERS } from '@/lib/payments/registry';
 import type { PaymentProvider } from '@/lib/payments/adapter';
+import { useGlobalConfig } from '@/components/bizvoxa/global-config-provider';
+import { CurrencySelector } from '@/components/bizvoxa/currency-selector';
+import { toMinorUnits } from '@/lib/currency/global';
 import { StatusPill, formatDateTime, type TenantRow } from './types';
 
 interface PlatformGatewayRow {
@@ -74,6 +77,7 @@ interface PlatformRefundRow {
 }
 
 export function PlatformGatewaysPanel() {
+  const { currencies, defaultCurrency, formatMinor } = useGlobalConfig();
   const [gateways, setGateways] = useState<PlatformGatewayRow[]>([]);
   const [tenants, setTenants] = useState<TenantRow[]>([]);
   const [collectedByCurrency, setCollectedByCurrency] = useState<Record<string, number>>({});
@@ -99,7 +103,7 @@ export function PlatformGatewaysPanel() {
   const [invProvider, setInvProvider] = useState<PaymentProvider>('razorpay');
   const [invPurpose, setInvPurpose] = useState<'subscription' | 'addon' | 'setup_fee' | 'commission' | 'custom'>('subscription');
   const [invAmountInr, setInvAmountInr] = useState('');
-  const [invCurrency, setInvCurrency] = useState('INR');
+  const [invCurrency, setInvCurrency] = useState(defaultCurrency);
   const [invNote, setInvNote] = useState('');
 
   // Fee rule form state
@@ -224,7 +228,7 @@ export function PlatformGatewaysPanel() {
   async function handleCreateInvoice(e: React.FormEvent) {
     e.preventDefault();
     setFeedback(null);
-    const minor = Math.round(Number(invAmountInr || '0') * 100);
+    const minor = toMinorUnits(invAmountInr || '0', invCurrency, currencies);
     if (minor <= 0) { setFeedback('Amount must be greater than zero.'); return; }
     const res = await fetch('/api/admin/platform-revenue', {
       method: 'POST',
@@ -259,7 +263,7 @@ export function PlatformGatewaysPanel() {
         revenueStream: ruleStream,
         feeType: ruleType,
         feeValue: Number(ruleValue || '0'),
-        currency: 'INR',
+        currency: defaultCurrency,
         isActive: ruleActive,
         notes: ruleNotes,
       }),
@@ -330,11 +334,11 @@ export function PlatformGatewaysPanel() {
         <div className="rounded-xl border border-border bg-card p-4">
           <p className="text-xs font-medium text-muted-foreground">Verified Platform Revenue</p>
           {Object.keys(collectedByCurrency).length === 0 ? (
-            <p className="mt-1 font-mono text-lg font-bold">INR 0.00</p>
+            <p className="mt-1 font-mono text-lg font-bold">{formatMinor(0, defaultCurrency)}</p>
           ) : (
             <div className="mt-1 space-y-0.5">
               {Object.entries(collectedByCurrency).map(([cur, amt]) => (
-                <p key={cur} className="font-mono text-lg font-bold">{cur} {(amt / 100).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</p>
+                <p key={cur} className="font-mono text-lg font-bold">{formatMinor(amt, cur)}</p>
               ))}
             </div>
           )}
@@ -591,7 +595,7 @@ export function PlatformGatewaysPanel() {
             {['subscription', 'addon', 'setup_fee', 'commission', 'custom'].map((p) => <option key={p} value={p}>{p}</option>)}
           </select>
           <input required type="number" min={1} step="0.01" value={invAmountInr} onChange={(e) => setInvAmountInr(e.target.value)} placeholder="Amount (major units, e.g. 999)" className="rounded-md border border-border bg-background px-3 py-1.5 text-xs" />
-          <input required maxLength={3} value={invCurrency} onChange={(e) => setInvCurrency(e.target.value.toUpperCase())} placeholder="INR" className="rounded-md border border-border bg-background px-3 py-1.5 font-mono text-xs" />
+          <CurrencySelector value={invCurrency} onChange={setInvCurrency} ariaLabel="Platform invoice currency" className="rounded-md border border-border bg-background px-3 py-1.5 font-mono text-xs" />
           <input value={invNote} onChange={(e) => setInvNote(e.target.value)} placeholder="Optional UTR / invoice note" className="sm:col-span-2 rounded-md border border-border bg-background px-3 py-1.5 text-xs" />
           <button type="submit" className="sm:col-span-2 rounded-md bg-[#101828] px-4 py-2 text-xs font-semibold text-white">Create Platform Invoice &amp; Intent</button>
           <ul className="sm:col-span-2 mt-2 divide-y divide-border text-xs">

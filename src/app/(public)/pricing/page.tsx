@@ -1,5 +1,7 @@
 import type { Metadata } from 'next';
+import { cookies } from 'next/headers';
 import { getLivePublicPricingPayload } from '@/lib/cms/live-pricing';
+import { CURRENCY_COOKIE_NAME } from '@/lib/currency/global';
 import { PricingSection } from '@/components/bizvoxa/pricing-section';
 import { FaqAccordion } from '@/components/bizvoxa/faq-accordion';
 import { Breadcrumbs } from '@/components/bizvoxa/templates';
@@ -9,12 +11,13 @@ export const dynamic = 'force-dynamic';
 export const metadata: Metadata = {
   title: 'Pricing',
   description:
-    'Starter, Growth, Business, Agency and Enterprise workspace plans with transparent third-party pass-through disclosures.',
+    'Starter, Growth, Business, Agency and Enterprise workspace plans with transparent multi-currency rates and separate third-party pass-through disclosures.',
   alternates: { canonical: '/pricing' },
 };
 
 export default async function PricingPage() {
-  const cms = await getLivePublicPricingPayload();
+  const cookieStore = await cookies();
+  const cms = await getLivePublicPricingPayload(cookieStore.get(CURRENCY_COOKIE_NAME)?.value);
   const pricingFaqs = cms.faqs.filter((f) =>
     ['meta-charges', 'byok-ai', 'payment-settlement', 'pricing-pending', 'free-tier-honesty'].includes(f.id)
   );

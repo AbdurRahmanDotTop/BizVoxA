@@ -5,6 +5,8 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { ChevronDown, Menu, X } from 'lucide-react';
 import { BizVoxaLogo } from './bizvoxa-logo';
+import { useGlobalConfig } from './global-config-provider';
+import { CurrencySelector } from './currency-selector';
 
 const PLATFORM_LINKS = [
   { href: '/platform', title: 'Platform Overview', desc: 'All 18 business capabilities in one workspace' },
@@ -28,6 +30,7 @@ const SOLUTIONS_LINKS = [
 
 export function SiteHeader() {
   const pathname = usePathname();
+  const { pricingRules } = useGlobalConfig();
   const [openMenu, setOpenMenu] = useState<'platform' | 'solutions' | null>(null);
   const [mobileOpen, setMobileOpen] = useState(false);
   const navRef = useRef<HTMLDivElement>(null);
@@ -150,6 +153,9 @@ export function SiteHeader() {
 
         {/* Desktop CTAs */}
         <div className="hidden items-center gap-2 lg:flex">
+          {pricingRules.allowUserCurrencySwitch && (
+            <CurrencySelector compact ariaLabel="Global display currency" />
+          )}
           <Link
             href="/login"
             className="rounded-lg px-3 py-2 text-sm font-semibold text-[#101828] hover:bg-muted focus-visible:outline-2 focus-visible:outline-[#008673]"

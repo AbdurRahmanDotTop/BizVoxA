@@ -1,8 +1,11 @@
 /**
- * Live CMS Pricing Loader — merges authoritative `public.plans` rows from
- * Supabase directly over the static feature/FAQ catalog so any Super Admin
- * price update in `/admin` reflects LIVE on `/pricing` immediately.
- * Falls back safely to `DEFAULT_CMS_PLANS` when Supabase is offline/unconfigured.
+ * Live Multi-Currency CMS Pricing Loader (Single Source of Truth).
+ * Merges live `public.plans`, `public.currencies`, `public.plan_prices`, and
+ * `platform_settings['pricing.rules']` over static feature/FAQ copy.
+ *
+ * Strictly explicit pricing: NEVER silently displays an INR amount with a USD
+ * symbol or auto-converts real charges. If a currency has no explicit price row
+ * yet, displays honest "Admin-set price pending in <CODE>".
  */
 
 import { createServiceClient } from '@/lib/supabase/service';
@@ -11,6 +14,44 @@ import {
   getPublicPricingPayload,
   type CmsPlan,
 } from '@/lib/cms/catalog';
+import {
+  DEFAULT_PRICING_RULES,
+  FALLBACK_CURRENCIES,
+  formatMinorAmount,
+  getGlobalCurrencyConfig,
+  resolveActiveCurrency,
+  type GlobalCurrency,
+  type GlobalPricingRules,
+} from '@/lib/currency/global';
+
+export interface LivePlanPriceEntry {
+  currencyCode: string;
+  monthlyPriceMinor: number | null;
+  annualPriceMinor: number | null;
+  monthlyLabel: string;
+  annualLabel: string;
+}
+
+export type LiveCmsPlan = CmsPlan & {
+  monthlyLabel: string;
+  annualLabel: string;
+  pricesByCurrency: Record<string, LivePlanPriceEntry>;
+};
+
+export interface LivePublicPricingResult {
+  plans: LiveCmsPlan[];
+  addons: ReturnType<typeof getPublicPricingPayload>['addons'];
+  passThroughDisclosures: ReturnType<typeof getPublicPricingPayload>['passThroughDisclosures'];
+  comparisonRows: ReturnType<typeof getPublicPricingPayload>['comparisonRows'];
+  services: ReturnType<typeof getPublicPricingPayload>['services'];
+  faqs: ReturnType<typeof getPublicPricingPayload>['faqs'];
+  currencies: GlobalCurrency[];
+  defaultCurrency: string;
+  selectedCurrency: string;
+  pricingRules: GlobalPricingRules;
+  source: 'database' | 'default_catalog';
+  hasLivePricing: boolean;
+}
 
 function hasLiveSupabase(): boolean {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL ?? '';
@@ -18,56 +59,159 @@ function hasLiveSupabase(): boolean {
   return Boolean(url && serviceKey && !url.includes('placeholder.supabase.co'));
 }
 
-export async function getLivePublicPricingPayload() {
+export async function getLivePublicPricingPayload(requestedCurrency?: string): Promise<LivePublicPricingResult> {
   const base = getPublicPricingPayload();
-  if (!hasLiveSupabase()) return { ...base, source: 'default_catalog' as const, hasLivePricing: false };
+  const fallbackSelected = resolveActiveCurrency(requestedCurrency, FALLBACK_CURRENCIES, 'INR');
+
+  if (!hasLiveSupabase()) {
+    return {
+      ...base,
+      plans: base.plans.map((p) => ({
+        ...p,
+        pricesByCurrency: {
+          [fallbackSelected]: {
+            currencyCode: fallbackSelected,
+            monthlyPriceMinor: p.monthlyPriceMinor,
+            annualPriceMinor: p.annualPriceMinor,
+            monthlyLabel: p.isCustomQuote ? 'Custom quote' : `Admin-set monthly price pending (${fallbackSelected})`,
+            annualLabel: p.isCustomQuote ? 'Custom quote' : `Admin-set annual price pending (${fallbackSelected})`,
+          },
+        },
+      })),
+      currencies: [...FALLBACK_CURRENCIES],
+      defaultCurrency: 'INR',
+      selectedCurrency: fallbackSelected,
+      pricingRules: DEFAULT_PRICING_RULES,
+      source: 'default_catalog',
+      hasLivePricing: false,
+    };
+  }
 
   try {
     const admin = createServiceClient();
-    const { data: rows, error } = await admin
-      .from('plans')
-      .select('code, name, description, monthly_price_minor, annual_price_minor, currency, is_custom_quote, is_public, is_active, sort_order')
-      .eq('is_public', true)
-      .eq('is_active', true)
-      .order('sort_order', { ascending: true });
+    const [curConfig, plansRes, pricesRes] = await Promise.all([
+      getGlobalCurrencyConfig(),
+      admin
+        .from('plans')
+        .select('id, code, name, description, monthly_price_minor, annual_price_minor, currency, is_custom_quote, is_public, is_active, sort_order')
+        .eq('is_public', true)
+        .eq('is_active', true)
+        .order('sort_order', { ascending: true }),
+      admin
+        .from('plan_prices')
+        .select('plan_id, currency_code, monthly_price_minor, annual_price_minor, is_active')
+        .eq('is_active', true),
+    ]);
 
-    if (error || !rows || rows.length === 0) {
-      return { ...base, source: 'default_catalog' as const, hasLivePricing: false };
+    const activeCurrencies = curConfig.activeCurrencies;
+    const defaultCurrency = curConfig.defaultCurrency;
+    const selectedCurrency = resolveActiveCurrency(requestedCurrency, activeCurrencies, defaultCurrency);
+    const activeCodes = new Set(activeCurrencies.map((c) => c.code));
+
+    const rows = plansRes.data ?? [];
+    if (plansRes.error || rows.length === 0) {
+      return {
+        ...base,
+        plans: base.plans.map((p) => ({ ...p, pricesByCurrency: {} })),
+        currencies: activeCurrencies,
+        defaultCurrency,
+        selectedCurrency,
+        pricingRules: curConfig.pricingRules,
+        source: 'default_catalog',
+        hasLivePricing: false,
+      };
+    }
+
+    // Index explicit plan_prices rows strictly per (plan_id -> currency_code)
+    const pricesIndex = new Map<string, Map<string, { m: number | null; a: number | null }>>();
+    for (const pr of pricesRes.data ?? []) {
+      if (!activeCodes.has(pr.currency_code)) continue;
+      let byCur = pricesIndex.get(pr.plan_id);
+      if (!byCur) {
+        byCur = new Map();
+        pricesIndex.set(pr.plan_id, byCur);
+      }
+      byCur.set(pr.currency_code, {
+        m: pr.monthly_price_minor === null ? null : Number(pr.monthly_price_minor),
+        a: pr.annual_price_minor === null ? null : Number(pr.annual_price_minor),
+      });
     }
 
     const templateByCode = new Map(DEFAULT_CMS_PLANS.map((p) => [p.code, p]));
-    const livePlans = rows.map((r) => {
+    const livePlans: LiveCmsPlan[] = rows.map((r) => {
       const tpl = templateByCode.get(r.code);
-      const monthlyLabel = r.is_custom_quote
-        ? 'Custom quote'
-        : r.monthly_price_minor === null
-          ? 'Admin-set monthly price pending'
-          : `${r.currency} ${(Number(r.monthly_price_minor) / 100).toLocaleString('en-IN')} / mo`;
-      const annualLabel = r.is_custom_quote
-        ? 'Custom quote'
-        : r.annual_price_minor === null
-          ? 'Admin-set annual price pending'
-          : `${r.currency} ${(Number(r.annual_price_minor) / 100).toLocaleString('en-IN')} / yr`;
+      const isCustom = Boolean(r.is_custom_quote);
+      const planCurMap = pricesIndex.get(r.id) ?? new Map();
+      const pricesByCurrency: Record<string, LivePlanPriceEntry> = {};
+
+      for (const cur of activeCurrencies) {
+        const explicit = planCurMap.get(cur.code);
+        // Legacy fallback ONLY when matching the plan row's own original currency
+        const monthlyMinor =
+          explicit !== undefined
+            ? explicit.m
+            : r.currency === cur.code && r.monthly_price_minor !== null
+              ? Number(r.monthly_price_minor)
+              : null;
+        const annualMinor =
+          explicit !== undefined
+            ? explicit.a
+            : r.currency === cur.code && r.annual_price_minor !== null
+              ? Number(r.annual_price_minor)
+              : null;
+
+        pricesByCurrency[cur.code] = {
+          currencyCode: cur.code,
+          monthlyPriceMinor: monthlyMinor,
+          annualPriceMinor: annualMinor,
+          monthlyLabel: isCustom
+            ? 'Custom quote'
+            : monthlyMinor === null
+              ? `Admin-set monthly price pending (${cur.code})`
+              : `${formatMinorAmount(monthlyMinor, cur.code, activeCurrencies, {
+                  showCode: curConfig.pricingRules.showCurrencyCode,
+                  trimTrailingZeros: true,
+                })} / mo`,
+          annualLabel: isCustom
+            ? 'Custom quote'
+            : annualMinor === null
+              ? `Admin-set annual price pending (${cur.code})`
+              : `${formatMinorAmount(annualMinor, cur.code, activeCurrencies, {
+                  showCode: curConfig.pricingRules.showCurrencyCode,
+                  trimTrailingZeros: true,
+                })} / yr`,
+        };
+      }
+
+      const activeEntry = pricesByCurrency[selectedCurrency] ?? {
+        currencyCode: selectedCurrency,
+        monthlyPriceMinor: null,
+        annualPriceMinor: null,
+        monthlyLabel: isCustom ? 'Custom quote' : `Admin-set monthly price pending (${selectedCurrency})`,
+        annualLabel: isCustom ? 'Custom quote' : `Admin-set annual price pending (${selectedCurrency})`,
+      };
+
       return {
         code: (tpl?.code ?? r.code) as CmsPlan['code'],
         name: r.name,
         description: r.description || tpl?.description || 'Super Admin-configured BizVoxa workspace plan.',
-        monthlyPriceMinor: r.monthly_price_minor === null ? null : Number(r.monthly_price_minor),
-        annualPriceMinor: r.annual_price_minor === null ? null : Number(r.annual_price_minor),
-        currency: r.currency,
-        isCustomQuote: Boolean(r.is_custom_quote),
+        monthlyPriceMinor: activeEntry.monthlyPriceMinor,
+        annualPriceMinor: activeEntry.annualPriceMinor,
+        currency: selectedCurrency,
+        isCustomQuote: isCustom,
         highlighted: tpl?.highlighted ?? false,
         priceNote:
-          r.is_custom_quote || r.monthly_price_minor === null
-            ? (tpl?.priceNote ?? 'Third-party Meta, AI, and gateway fees billed separately.')
-            : 'Live owner-approved rate. Third-party Meta, AI, and gateway fees billed separately.',
+          isCustom || activeEntry.monthlyPriceMinor === null
+            ? curConfig.pricingRules.taxDisplayNote
+            : `Live owner-approved ${selectedCurrency} rate. ${curConfig.pricingRules.taxDisplayNote}`,
         quotas: tpl?.quotas ?? [
           'Official WhatsApp Business Cloud API workspace',
           'Quotas & entitlements configured in Super Admin',
           'Third-party Meta, AI & gateway fees separate',
         ],
-        monthlyLabel,
-        annualLabel,
+        monthlyLabel: activeEntry.monthlyLabel,
+        annualLabel: activeEntry.annualLabel,
+        pricesByCurrency,
       };
     });
 
@@ -77,11 +221,24 @@ export async function getLivePublicPricingPayload() {
 
     return {
       ...base,
-      plans: livePlans.length > 0 ? livePlans : base.plans,
-      source: 'database' as const,
+      plans: livePlans,
+      currencies: activeCurrencies,
+      defaultCurrency,
+      selectedCurrency,
+      pricingRules: curConfig.pricingRules,
+      source: 'database',
       hasLivePricing: hasAnyApprovedPrice,
     };
   } catch {
-    return { ...base, source: 'default_catalog' as const, hasLivePricing: false };
+    return {
+      ...base,
+      plans: base.plans.map((p) => ({ ...p, pricesByCurrency: {} })),
+      currencies: [...FALLBACK_CURRENCIES],
+      defaultCurrency: 'INR',
+      selectedCurrency: fallbackSelected,
+      pricingRules: DEFAULT_PRICING_RULES,
+      source: 'default_catalog',
+      hasLivePricing: false,
+    };
   }
 }

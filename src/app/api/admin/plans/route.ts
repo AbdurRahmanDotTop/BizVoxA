@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { requirePlatformRole } from '@/lib/auth/platform';
 import { toErrorResponse } from '@/lib/auth/account';
 import { createServiceClient } from '@/lib/supabase/service';
+import { getGlobalCurrencyConfig } from '@/lib/currency/global';
 
 const CreatePlanSchema = z.object({
   code: z.string().trim().toLowerCase().regex(/^[a-z0-9_-]{2,40}$/),
@@ -10,7 +11,7 @@ const CreatePlanSchema = z.object({
   description: z.string().trim().max(400).default(''),
   monthlyPriceMinor: z.number().int().nonnegative().nullable().default(null),
   annualPriceMinor: z.number().int().nonnegative().nullable().default(null),
-  currency: z.string().regex(/^[A-Z]{3}$/).default('INR'),
+  currency: z.string().regex(/^[A-Z]{3}$/).optional(),
   isCustomQuote: z.boolean().default(false),
   isPublic: z.boolean().default(true),
   isActive: z.boolean().default(true),
@@ -21,7 +22,7 @@ const UpdatePlanSchema = z.object({
   code: z.string().trim().toLowerCase().regex(/^[a-z0-9_-]{2,40}$/),
   monthlyPriceMinor: z.number().int().nonnegative().nullable(),
   annualPriceMinor: z.number().int().nonnegative().nullable(),
-  currency: z.string().regex(/^[A-Z]{3}$/).default('INR'),
+  currency: z.string().regex(/^[A-Z]{3}$/).optional(),
   isCustomQuote: z.boolean().optional(),
   isPublic: z.boolean().optional(),
   isActive: z.boolean().optional(),
@@ -64,6 +65,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Invalid plan payload', issues: parsed.error.flatten().fieldErrors }, { status: 400 });
     }
     const admin = createServiceClient();
+    const resolvedCurrency = parsed.data.currency ?? (await getGlobalCurrencyConfig()).defaultCurrency;
     const { data: created, error } = await admin
       .from('plans')
       .insert({
@@ -72,7 +74,7 @@ export async function POST(request: NextRequest) {
         description: parsed.data.description,
         monthly_price_minor: parsed.data.monthlyPriceMinor,
         annual_price_minor: parsed.data.annualPriceMinor,
-        currency: parsed.data.currency,
+        currency: resolvedCurrency,
         is_custom_quote: parsed.data.isCustomQuote,
         is_public: parsed.data.isPublic,
         is_active: parsed.data.isActive,
@@ -111,12 +113,13 @@ export async function PATCH(request: NextRequest) {
     }
 
     const admin = createServiceClient();
+    const resolvedCurrency = parsed.data.currency ?? (await getGlobalCurrencyConfig()).defaultCurrency;
     const { data: updated, error: updateErr } = await admin
       .from('plans')
       .update({
         monthly_price_minor: parsed.data.monthlyPriceMinor,
         annual_price_minor: parsed.data.annualPriceMinor,
-        currency: parsed.data.currency,
+        currency: resolvedCurrency,
         ...(parsed.data.isCustomQuote !== undefined ? { is_custom_quote: parsed.data.isCustomQuote } : {}),
         ...(parsed.data.isPublic !== undefined ? { is_public: parsed.data.isPublic } : {}),
         ...(parsed.data.isActive !== undefined ? { is_active: parsed.data.isActive } : {}),

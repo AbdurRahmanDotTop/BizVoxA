@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import {
   Building2,
+  Coins,
   CreditCard,
   DatabaseBackup,
   Flag,
@@ -25,6 +26,7 @@ import { CompaniesPanel } from './companies-panel';
 import { UsersPanel } from './users-panel';
 import { FlagsCmsPanel, PlansPanel, SettingsPanel } from './plans-flags-settings-panels';
 import { PlatformGatewaysPanel } from './platform-gateways-panel';
+import { BrandingCurrenciesPanel } from './branding-currencies-panel';
 import { AuditLogsPanel, IntegrationsPanel, SupportInquiriesPanel } from './ops-integrations-audit-panels';
 import { BackupsPanel } from './backups-panel';
 import { formatBytes, formatDateTime } from './types';
@@ -35,6 +37,7 @@ type TabKey =
   | 'users'
   | 'plans'
   | 'platform-gateways'
+  | 'branding-currencies'
   | 'flags'
   | 'settings'
   | 'integrations'
@@ -69,6 +72,7 @@ const NAV_ITEMS: ReadonlyArray<{ key: TabKey; label: string; icon: typeof Layout
   { key: 'users', label: 'Users & Roles', icon: Users },
   { key: 'plans', label: 'Plans & Billing', icon: CreditCard },
   { key: 'platform-gateways', label: 'Platform Gateways & Revenue', icon: Landmark },
+  { key: 'branding-currencies', label: 'Branding & Currencies', icon: Coins },
   { key: 'flags', label: 'Modules, Flags & CMS', icon: Flag },
   { key: 'settings', label: 'Platform Settings', icon: Settings },
   { key: 'integrations', label: 'Integrations', icon: Plug },
@@ -155,7 +159,7 @@ export function SuperAdminControlCenter({ operatorEmail }: { operatorEmail?: str
           </ul>
         </nav>
 
-        <div className="border-t border-border p-4 text-xs">
+        <div className="border-t border-border p-4 pb-20 text-xs lg:pb-20">
           <p className="truncate font-mono text-muted-foreground" title={operatorEmail}>{operatorEmail ?? 'super_admin'}</p>
           <Link href="/dashboard" className="mt-2 inline-flex font-semibold text-[#006B5C] hover:underline">
             ← Switch to Workspace
@@ -217,6 +221,7 @@ export function SuperAdminControlCenter({ operatorEmail }: { operatorEmail?: str
                     <button type="button" onClick={() => setTab('companies')} className="rounded-lg bg-[#006B5C] px-3 py-1.5 text-xs font-semibold text-white">Manage Companies</button>
                     <button type="button" onClick={() => setTab('users')} className="rounded-lg border border-border px-3 py-1.5 text-xs font-semibold hover:bg-muted">Create / Manage Users</button>
                     <button type="button" onClick={() => setTab('platform-gateways')} className="rounded-lg border border-border px-3 py-1.5 text-xs font-semibold hover:bg-muted">Platform Gateways (7)</button>
+                    <button type="button" onClick={() => setTab('branding-currencies')} className="rounded-lg border border-border px-3 py-1.5 text-xs font-semibold hover:bg-muted">Branding &amp; Currencies</button>
                     <button type="button" onClick={() => setTab('backups')} className="rounded-lg bg-[#101828] px-3 py-1.5 text-xs font-semibold text-white">Company &amp; Platform Backups</button>
                     <button type="button" onClick={() => setTab('tracking')} className="rounded-lg border border-border px-3 py-1.5 text-xs font-semibold hover:bg-muted">GTM &amp; Tawk.to CRUD</button>
                   </div>
@@ -246,6 +251,7 @@ export function SuperAdminControlCenter({ operatorEmail }: { operatorEmail?: str
           {tab === 'users' && <UsersPanel />}
           {tab === 'plans' && <PlansPanel />}
           {tab === 'platform-gateways' && <PlatformGatewaysPanel />}
+          {tab === 'branding-currencies' && <BrandingCurrenciesPanel />}
           {tab === 'flags' && <FlagsCmsPanel />}
           {tab === 'settings' && <SettingsPanel />}
           {tab === 'integrations' && <IntegrationsPanel />}

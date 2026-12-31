@@ -6,9 +6,13 @@ import Script from 'next/script';
 import './globals.css';
 import { ThemeProvider } from '@/hooks/use-theme';
 import { ThemedToaster } from '@/components/themed-toaster';
+import { cookies } from 'next/headers';
 import { TrackingManager } from '@/components/bizvoxa/tracking-manager';
 import { BackToTop } from '@/components/bizvoxa/back-to-top';
+import { GlobalConfigProvider } from '@/components/bizvoxa/global-config-provider';
 import { getActiveTrackingTags } from '@/lib/tracking/tags';
+import { getGlobalBrandConfig } from '@/lib/branding/config';
+import { CURRENCY_COOKIE_NAME, getGlobalCurrencyConfig } from '@/lib/currency/global';
 import {
   DEFAULT_MODE,
   DEFAULT_THEME,
@@ -90,7 +94,13 @@ export default async function RootLayout({
 }>) {
   const locale = await getLocale();
   const messages = await getMessages();
-  const { tags: initialTrackingTags } = await getActiveTrackingTags();
+  const cookieStore = await cookies();
+  const savedCurrency = cookieStore.get(CURRENCY_COOKIE_NAME)?.value;
+  const [{ tags: initialTrackingTags }, brandConfig, currencyConfig] = await Promise.all([
+    getActiveTrackingTags(),
+    getGlobalBrandConfig(),
+    getGlobalCurrencyConfig(),
+  ]);
 
   return (
     <html
@@ -110,10 +120,18 @@ export default async function RootLayout({
       <body className="min-h-full bg-background font-sans text-foreground">
         <NextIntlClientProvider messages={messages} locale={locale}>
           <ThemeProvider>
-            <TrackingManager initialTags={initialTrackingTags} />
-            {children}
-            <BackToTop />
-            <ThemedToaster />
+            <GlobalConfigProvider
+              initialBrand={brandConfig}
+              initialCurrencies={currencyConfig.activeCurrencies}
+              initialDefaultCurrency={currencyConfig.defaultCurrency}
+              initialSelectedCurrency={savedCurrency}
+              initialPricingRules={currencyConfig.pricingRules}
+            >
+              <TrackingManager initialTags={initialTrackingTags} />
+              {children}
+              <BackToTop />
+              <ThemedToaster />
+            </GlobalConfigProvider>
           </ThemeProvider>
         </NextIntlClientProvider>
       </body>

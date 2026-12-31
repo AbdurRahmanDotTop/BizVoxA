@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { CalendarDays, CheckCircle2, ShieldCheck } from 'lucide-react';
 import { BookingQrPreview } from './booking-qr-preview';
+import { useGlobalConfig } from './global-config-provider';
 
 interface LiveService {
   id: string;
@@ -22,6 +23,7 @@ interface LiveResource {
 }
 
 export function PublicBookingClient({ slug }: { slug: string }) {
+  const { formatMinor } = useGlobalConfig();
   const [loading, setLoading] = useState(true);
   const [businessName, setBusinessName] = useState<string | null>(null);
   const [services, setServices] = useState<LiveService[]>([]);
@@ -125,7 +127,7 @@ export function PublicBookingClient({ slug }: { slug: string }) {
         <select required value={serviceId} onChange={(e) => setServiceId(e.target.value)} className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 text-sm">
           {services.map((s) => (
             <option key={s.id} value={s.id}>
-              {s.name} ({s.duration_minutes} min · {s.price_minor === 0 ? 'Free' : `${s.currency} ${(s.price_minor / 100).toFixed(2)}`})
+              {s.name} ({s.duration_minutes} min · {s.price_minor === 0 ? 'Free' : formatMinor(s.price_minor, s.currency)})
             </option>
           ))}
         </select>

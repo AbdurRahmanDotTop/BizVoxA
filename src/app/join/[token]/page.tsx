@@ -53,6 +53,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { createClient } from '@/lib/supabase/client';
+import { BizVoxaLogo } from '@/components/bizvoxa/bizvoxa-logo';
 import {
   RETRYABLE_PEEK_FAIL_REASONS,
   toPeekResult,
@@ -286,6 +287,9 @@ export default function JoinPage() {
   // ----- Peek OK -----
   const inviteHeader = (
     <CardHeader className="items-center text-center">
+      <div className="mb-3 flex justify-center">
+        <BizVoxaLogo variant="full" className="h-8 w-auto" />
+      </div>
       <div className="mb-2 flex h-12 w-12 items-center justify-center rounded-xl bg-primary/10">
         <UsersRound className="h-6 w-6 text-primary" />
       </div>
