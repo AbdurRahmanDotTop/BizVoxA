@@ -89,7 +89,7 @@ export async function POST(
     }
 
     if (nextStatus === 'offline_verified') {
-      await admin
+      const { data: intent } = await admin
         .from('payment_intents')
         .update({
           status: 'offline_verified',
@@ -97,7 +97,54 @@ export async function POST(
           updated_at: nowIso,
         })
         .eq('id', record.intent_id)
-        .eq('tenant_id', ctx.tenantId);
+        .eq('tenant_id', ctx.tenantId)
+        .select('id, purpose_type, purpose_id, currency')
+        .maybeSingle();
+
+      // Synchronize linked order or booking strictly within ctx.tenantId
+      if (intent?.purpose_type === 'order' && intent.purpose_id) {
+        const { data: ord } = await admin
+          .from('orders')
+          .select('id, status, total_minor, amount_paid_minor, fulfillment_status')
+          .eq('id', intent.purpose_id)
+          .eq('tenant_id', ctx.tenantId)
+          .maybeSingle();
+        if (ord) {
+          const newPaid = Number(ord.amount_paid_minor ?? 0) + Number(parsed.data.receivedAmountMinor);
+          const fullyPaid = newPaid >= Number(ord.total_minor);
+          await admin
+            .from('orders')
+            .update({
+              status: 'paid',
+              amount_paid_minor: newPaid,
+              payment_status: fullyPaid ? 'paid' : 'partial',
+              fulfillment_status: ord.fulfillment_status === 'new' ? 'confirmed' : ord.fulfillment_status,
+              updated_at: nowIso,
+            })
+            .eq('id', ord.id)
+            .eq('tenant_id', ctx.tenantId);
+          await admin.from('order_events').insert({
+            order_id: ord.id,
+            tenant_id: ctx.tenantId,
+            event_type: 'payment.offline_verified',
+            from_status: ord.status,
+            to_status: 'paid',
+            actor_user_id: ctx.userId,
+            note: `Offline payment verified (${parsed.data.referenceNote})`,
+            metadata: { intentId: intent.id, amountMinor: parsed.data.receivedAmountMinor, newPaid },
+          });
+        }
+      } else if (intent?.purpose_type === 'booking' && intent.purpose_id) {
+        await admin
+          .from('bookings')
+          .update({ status: 'confirmed', hold_expires_at: null, updated_at: nowIso })
+          .eq('id', intent.purpose_id)
+          .eq('tenant_id', ctx.tenantId)
+          .in('status', ['hold', 'pending_payment']);
+        await admin
+          .from('booking_payments')
+          .upsert({ booking_id: intent.purpose_id, intent_id: intent.id }, { onConflict: 'booking_id,intent_id' });
+      }
     }
 
     await admin.from('audit_logs').insert({

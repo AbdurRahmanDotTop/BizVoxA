@@ -21,10 +21,16 @@ const PatchOrderSchema = z.object({
   fulfillmentStatus: FulfillmentStatusSchema.optional(),
   trackingCode: z.string().trim().max(120).nullable().optional(),
   trackingUrl: z.string().trim().max(500).nullable().optional(),
+  customerName: z.string().trim().min(2).max(160).optional(),
+  customerPhone: z.string().trim().max(24).nullable().optional(),
+  customerEmail: z.string().trim().email().max(180).nullable().optional().or(z.literal('')),
   shippingAddress: z.string().trim().max(500).nullable().optional(),
   notes: z.string().trim().max(1000).nullable().optional(),
   notifyCustomer: z.boolean().default(true),
   generatePaymentLink: z.boolean().default(false),
+  markOfflinePaid: z.boolean().default(false),
+  offlineAmountMinor: z.number().int().positive().optional(),
+  offlineRefNote: z.string().trim().max(400).optional(),
   provider: z.enum(ALL_PAYMENT_PROVIDERS as [string, ...string[]]).optional(),
   connectionId: z.string().uuid().optional(),
 });
@@ -111,8 +117,49 @@ export async function PATCH(
 
     if (d.trackingCode !== undefined) patch.tracking_code = d.trackingCode?.trim() || null;
     if (d.trackingUrl !== undefined) patch.tracking_url = sanitizeSafeMediaOrLinkUrl(d.trackingUrl, false);
+    if (d.customerName !== undefined) patch.customer_name = d.customerName.trim();
+    if (d.customerPhone !== undefined) patch.customer_phone_e164 = d.customerPhone?.trim() || null;
+    if (d.customerEmail !== undefined) patch.customer_email = d.customerEmail ? d.customerEmail.trim().toLowerCase() : null;
     if (d.shippingAddress !== undefined) patch.shipping_address = d.shippingAddress?.trim() || null;
     if (d.notes !== undefined) patch.notes = d.notes?.trim() || null;
+
+    if (d.markOfflinePaid) {
+      await requirePermission('payments:verify_offline');
+      const balanceMinor = Math.max(0, Number(ord.total_minor) - Number(ord.amount_paid_minor ?? 0));
+      const amt = Math.min(balanceMinor, d.offlineAmountMinor ?? balanceMinor);
+      if (amt <= 0) {
+        return NextResponse.json({ error: 'This order is already fully paid.' }, { status: 409 });
+      }
+      const newPaid = Number(ord.amount_paid_minor ?? 0) + amt;
+      const fullyPaid = newPaid >= Number(ord.total_minor);
+      patch.status = 'paid';
+      patch.amount_paid_minor = newPaid;
+      patch.payment_status = fullyPaid ? 'paid' : 'partial';
+      if (!patch.fulfillment_status && ord.fulfillment_status === 'new') {
+        patch.fulfillment_status = 'confirmed';
+      }
+      const noteRef = d.offlineRefNote?.trim() || `Manually verified by authorized staff`;
+      if (ord.payment_intent_id) {
+        await admin
+          .from('payment_intents')
+          .update({ status: 'offline_verified', amount_paid_minor: amt, updated_at: nowIso })
+          .eq('id', ord.payment_intent_id)
+          .eq('tenant_id', ctx.tenantId);
+        await admin
+          .from('offline_payment_records')
+          .update({ status: 'offline_verified', reference_note: noteRef, verified_by: ctx.userId, verified_at: nowIso })
+          .eq('intent_id', ord.payment_intent_id)
+          .eq('tenant_id', ctx.tenantId);
+      }
+      await admin.from('audit_logs').insert({
+        tenant_id: ctx.tenantId,
+        actor_user_id: ctx.userId,
+        action: 'order.offline_payment_verified',
+        target_type: 'order',
+        target_id: ord.id,
+        metadata: { amountMinor: amt, newPaid, noteRef },
+      });
+    }
 
     let paymentUrl: string | undefined;
     let checkoutResult: unknown = null;
@@ -155,11 +202,16 @@ export async function PATCH(
     await admin.from('order_events').insert({
       order_id: id,
       tenant_id: ctx.tenantId,
-      event_type: d.fulfillmentStatus === 'cancelled' ? 'order.cancelled' : 'order.updated',
+      event_type: d.markOfflinePaid
+        ? 'payment.offline_verified'
+        : d.fulfillmentStatus === 'cancelled'
+          ? 'order.cancelled'
+          : 'order.updated',
       from_status: ord.fulfillment_status,
       to_status: (patch.fulfillment_status as string) ?? ord.fulfillment_status,
       actor_user_id: ctx.userId,
       note: [
+        d.markOfflinePaid ? `Manual payment verified${d.offlineRefNote ? ` (${d.offlineRefNote})` : ''}` : null,
         d.fulfillmentStatus ? `Status → ${d.fulfillmentStatus}` : null,
         restockedCount > 0 ? `Restocked ${restockedCount} reserved line(s)` : null,
         d.trackingCode ? `Tracking: ${d.trackingCode}` : null,
@@ -170,7 +222,7 @@ export async function PATCH(
     });
 
     let notificationResult = null;
-    if (d.notifyCustomer && (d.fulfillmentStatus || d.trackingCode || paymentUrl)) {
+    if (d.notifyCustomer && (d.fulfillmentStatus || d.trackingCode || paymentUrl || d.markOfflinePaid)) {
       const [{ data: ten }, curCfg] = await Promise.all([
         admin.from('tenants').select('name').eq('id', ctx.tenantId).maybeSingle(),
         getGlobalCurrencyConfig(),
@@ -179,25 +231,27 @@ export async function PATCH(
         .map((it) => `${it.name_snapshot} ×${it.quantity}`)
         .join(', ');
       const ref = ord.order_number || ord.id.slice(0, 8).toUpperCase();
+      const effPaymentStatus = (patch.payment_status as string | undefined) ?? ord.payment_status;
+      const effPaidMinor = Number((patch.amount_paid_minor as number | undefined) ?? ord.amount_paid_minor ?? 0);
       notificationResult = await sendOrderNotifications({
         tenantId: ctx.tenantId,
         orderId: id,
         businessName: ten?.name ?? 'BizVoxa',
         event: d.fulfillmentStatus === 'cancelled' ? 'cancelled' : 'status_updated',
         orderNumber: ref,
-        customerName: ord.customer_name || 'Customer',
-        customerPhoneE164: ord.customer_phone_e164,
-        customerEmail: ord.customer_email,
+        customerName: (patch.customer_name as string | undefined) ?? ord.customer_name ?? 'Customer',
+        customerPhoneE164: (patch.customer_phone_e164 as string | null | undefined) ?? ord.customer_phone_e164,
+        customerEmail: (patch.customer_email as string | null | undefined) ?? ord.customer_email,
         itemsSummary: itemsList || 'Order items',
         totalLabel: formatMinorAmount(Number(ord.total_minor), ord.currency, curCfg.currencies, { trimTrailingZeros: true }),
-        paidLabel: Number(ord.amount_paid_minor ?? 0) > 0 ? formatMinorAmount(Number(ord.amount_paid_minor), ord.currency, curCfg.currencies, { trimTrailingZeros: true }) : undefined,
-        paymentStatus: ord.payment_status,
+        paidLabel: effPaidMinor > 0 ? formatMinorAmount(effPaidMinor, ord.currency, curCfg.currencies, { trimTrailingZeros: true }) : undefined,
+        paymentStatus: effPaymentStatus,
         fulfillmentStatus: (patch.fulfillment_status as string) ?? ord.fulfillment_status,
         trackingCode: (patch.tracking_code as string | null) ?? ord.tracking_code,
         trackingUrl: buildSiteUrl(`/track/${ref}`, request.headers.get('origin') ?? undefined),
         paymentUrl,
         receiptUrl:
-          ord.payment_status === 'paid' && ord.payment_intent_id
+          effPaymentStatus === 'paid' && ord.payment_intent_id
             ? buildSiteUrl(`/api/payments/receipt/${ord.payment_intent_id}`, request.headers.get('origin') ?? undefined)
             : undefined,
       });

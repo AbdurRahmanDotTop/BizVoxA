@@ -15,6 +15,7 @@ import {
   MessageCircle,
   MessageSquareText,
   Pencil,
+  Plus,
   QrCode,
   RefreshCw,
   Settings2,
@@ -191,6 +192,23 @@ export function BookingsConsole() {
   const [servicePaymentMode, setServicePaymentMode] = useState('none');
   const [serviceResIds, setServiceResIds] = useState<string[]>([]);
   const [serviceStaffIds, setServiceStaffIds] = useState<string[]>([]);
+
+  // Create / Edit / Delete Booking & Meeting state
+  const [newBkOpen, setNewBkOpen] = useState(false);
+  const [nbServiceId, setNbServiceId] = useState('');
+  const [nbResourceId, setNbResourceId] = useState('');
+  const [nbStaffId, setNbStaffId] = useState('');
+  const [nbStartLocal, setNbStartLocal] = useState('');
+  const [nbCustName, setNbCustName] = useState('');
+  const [nbCustPhone, setNbCustPhone] = useState('');
+  const [nbCustEmail, setNbCustEmail] = useState('');
+  const [nbNotes, setNbNotes] = useState('');
+  const [editBkTarget, setEditBkTarget] = useState<BookingRow | null>(null);
+  const [ebName, setEbName] = useState('');
+  const [ebPhone, setEbPhone] = useState('');
+  const [ebEmail, setEbEmail] = useState('');
+  const [ebNotes, setEbNotes] = useState('');
+  const [delBkTarget, setDelBkTarget] = useState<BookingRow | null>(null);
 
   // Edit / Delete Service modal state
   const [editSvc, setEditSvc] = useState<ServiceRow | null>(null);
@@ -1139,11 +1157,32 @@ export function BookingsConsole() {
         />
       </div>
 
-      {/* Upcoming Bookings Table w/ Email, Resource/Staff, GCal sync, Reschedule & WhatsApp */}
+      {/* Upcoming Bookings Table w/ Email, Resource/Staff, GCal sync, Create/Edit/Delete, Reschedule & WhatsApp */}
       <section className="rounded-xl border border-border bg-card p-5">
-        <div className="flex items-center gap-2">
-          <CalendarDays className="h-4 w-4 text-[#006B5C]" aria-hidden="true" />
-          <h2 className="text-base font-semibold text-foreground">Upcoming Bookings ({visibleBookings.length})</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <CalendarDays className="h-4 w-4 text-[#006B5C]" aria-hidden="true" />
+            <h2 className="text-base font-semibold text-foreground">Upcoming Bookings &amp; Meetings ({visibleBookings.length})</h2>
+          </div>
+          <button
+            type="button"
+            disabled={services.length === 0}
+            onClick={() => {
+              setNbServiceId(services[0]?.id ?? '');
+              setNbResourceId('');
+              setNbStaffId('');
+              setNbStartLocal('');
+              setNbCustName('');
+              setNbCustPhone('');
+              setNbCustEmail('');
+              setNbNotes('');
+              setNewBkOpen(true);
+            }}
+            className="inline-flex items-center gap-1 rounded-lg bg-[#006B5C] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#00584B] disabled:opacity-50"
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            New Appointment / Meeting
+          </button>
         </div>
         <div className="mt-3 overflow-x-auto" tabIndex={0} aria-label="Upcoming bookings table">
           <table className="w-full min-w-[900px] text-left text-sm">
@@ -1320,6 +1359,30 @@ export function BookingsConsole() {
                               {busyKey === `bk:${b.id}:cancelled` ? 'Cancelling...' : 'Cancel'}
                             </button>
                           )}
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            aria-label={`Edit booking ${b.customer_name}`}
+                            onClick={() => {
+                              setEditBkTarget(b);
+                              setEbName(b.customer_name);
+                              setEbPhone(b.customer_phone_e164);
+                              setEbEmail(b.customer_email ?? '');
+                              setEbNotes('');
+                            }}
+                            className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-xs hover:bg-muted disabled:opacity-60"
+                          >
+                            <Pencil className="h-3 w-3" aria-hidden="true" />Edit
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            aria-label={`Delete booking ${b.customer_name}`}
+                            onClick={() => setDelBkTarget(b)}
+                            className="inline-flex items-center rounded border border-[#BA1A1A]/30 px-2 py-1 text-xs text-[#BA1A1A] hover:bg-[#FFEDE9] disabled:opacity-60"
+                          >
+                            <Trash2 className="h-3 w-3" aria-hidden="true" />
+                          </button>
                         </div>
                       </td>
                     </tr>
@@ -1571,6 +1634,134 @@ export function BookingsConsole() {
             <button type="submit" disabled={Boolean(editSvc && busyKey === `svc:edit:${editSvc.id}`)} className="rounded-lg bg-[#006B5C] px-4 py-2 text-xs font-semibold text-white">Save Changes</button>
           </div>
         </form>
+      </AdminModal>
+
+      {/* Manual Create Appointment / Meeting Modal */}
+      <AdminModal open={newBkOpen} onClose={() => setNewBkOpen(false)} title="Create Appointment / Meeting" subtitle="Automatically checks slot availability, prevents double-booking, syncs Contacts & triggers notifications." size="md" busy={busyKey === 'bk:create'}>
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const ok = await runAction('bk:create', 'Creating booking & checking availability...', async () => {
+              const res = await fetch('/api/v1/bookings', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({
+                  serviceId: nbServiceId,
+                  resourceId: nbResourceId || undefined,
+                  staffId: nbStaffId || undefined,
+                  customerName: nbCustName.trim(),
+                  customerPhone: nbCustPhone.trim(),
+                  customerEmail: nbCustEmail.trim() || undefined,
+                  notes: nbNotes.trim() || undefined,
+                  startsAtIso: new Date(nbStartLocal).toISOString(),
+                  quantity: 1,
+                  idempotencyKey: `ui-bk-${crypto.randomUUID()}`,
+                  tenantTimezone: scheduleTz || 'Asia/Kolkata',
+                }),
+              });
+              await readApiJson(res, 'Could not create booking');
+              await fetchAll();
+              return true;
+            }, 'Appointment / meeting created!');
+            if (ok) setNewBkOpen(false);
+          }}
+          className="space-y-3 text-xs"
+        >
+          <label className="block font-medium">Service / Meeting Type *
+            <select required value={nbServiceId} onChange={(e) => setNbServiceId(e.target.value)} className="mt-1 w-full rounded border border-border bg-background px-3 py-2 text-sm">
+              {services.map((s) => (
+                <option key={s.id} value={s.id}>{s.name} ({s.booking_kind ?? 'appointment'} · {s.duration_minutes}m)</option>
+              ))}
+            </select>
+          </label>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="font-medium">Seat / Room (optional)
+              <select value={nbResourceId} onChange={(e) => setNbResourceId(e.target.value)} className="mt-1 w-full rounded border border-border bg-background px-3 py-2 text-sm">
+                <option value="">Any / Auto</option>
+                {resources.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+              </select>
+            </label>
+            <label className="font-medium">Staff Host (optional)
+              <select value={nbStaffId} onChange={(e) => setNbStaffId(e.target.value)} className="mt-1 w-full rounded border border-border bg-background px-3 py-2 text-sm">
+                <option value="">Any / Auto</option>
+                {staff.map((st) => <option key={st.id} value={st.id}>{st.display_name}</option>)}
+              </select>
+            </label>
+          </div>
+          <label className="block font-medium">Start Date &amp; Time *
+            <input required type="datetime-local" value={nbStartLocal} onChange={(e) => setNbStartLocal(e.target.value)} className="mt-1 w-full rounded border border-border bg-background px-3 py-2 text-sm" />
+          </label>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="font-medium">Customer Name *<input required minLength={2} value={nbCustName} onChange={(e) => setNbCustName(e.target.value)} className="mt-1 w-full rounded border border-border bg-background px-3 py-2 text-sm" /></label>
+            <label className="font-medium">Phone / WhatsApp *<input required minLength={7} value={nbCustPhone} onChange={(e) => setNbCustPhone(e.target.value)} placeholder="+91..." className="mt-1 w-full rounded border border-border bg-background px-3 py-2 text-sm" /></label>
+          </div>
+          <label className="block font-medium">Email (optional)<input type="email" value={nbCustEmail} onChange={(e) => setNbCustEmail(e.target.value)} className="mt-1 w-full rounded border border-border bg-background px-3 py-2 text-sm" /></label>
+          <label className="block font-medium">Notes (optional)<input value={nbNotes} onChange={(e) => setNbNotes(e.target.value)} className="mt-1 w-full rounded border border-border bg-background px-3 py-2 text-sm" /></label>
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setNewBkOpen(false)} className="rounded-lg border border-border px-4 py-2 font-semibold">Cancel</button>
+            <button type="submit" className="rounded-lg bg-[#006B5C] px-4 py-2 font-semibold text-white">Create Booking</button>
+          </div>
+        </form>
+      </AdminModal>
+
+      {/* Edit Booking Details Modal */}
+      <AdminModal open={Boolean(editBkTarget)} onClose={() => setEditBkTarget(null)} title={`Edit Booking · ${editBkTarget?.customer_name ?? ''}`} size="md" busy={Boolean(editBkTarget && busyKey === `bk:edit:${editBkTarget.id}`)}>
+        {editBkTarget && (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const ok = await runAction(`bk:edit:${editBkTarget.id}`, 'Saving booking details...', async () => {
+                const res = await fetch(`/api/v1/bookings/${editBkTarget.id}`, {
+                  method: 'PATCH',
+                  headers: { 'content-type': 'application/json' },
+                  body: JSON.stringify({
+                    customerName: ebName.trim(),
+                    customerPhone: ebPhone.trim(),
+                    customerEmail: ebEmail.trim(),
+                    notes: ebNotes.trim() || null,
+                  }),
+                });
+                await readApiJson(res, 'Could not update booking');
+                await fetchAll();
+                return true;
+              }, 'Booking details updated.');
+              if (ok) setEditBkTarget(null);
+            }}
+            className="space-y-3 text-xs"
+          >
+            <label className="block font-medium">Customer Name *<input required minLength={2} value={ebName} onChange={(e) => setEbName(e.target.value)} className="mt-1 w-full rounded border border-border bg-background px-3 py-2 text-sm" /></label>
+            <label className="block font-medium">Phone *<input required minLength={7} value={ebPhone} onChange={(e) => setEbPhone(e.target.value)} className="mt-1 w-full rounded border border-border bg-background px-3 py-2 text-sm" /></label>
+            <label className="block font-medium">Email<input type="email" value={ebEmail} onChange={(e) => setEbEmail(e.target.value)} className="mt-1 w-full rounded border border-border bg-background px-3 py-2 text-sm" /></label>
+            <label className="block font-medium">Notes<textarea rows={2} value={ebNotes} onChange={(e) => setEbNotes(e.target.value)} className="mt-1 w-full rounded border border-border bg-background px-3 py-2 text-sm" /></label>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setEditBkTarget(null)} className="rounded-lg border border-border px-4 py-2 font-semibold">Cancel</button>
+              <button type="submit" className="rounded-lg bg-[#006B5C] px-4 py-2 font-semibold text-white">Save Changes</button>
+            </div>
+          </form>
+        )}
+      </AdminModal>
+
+      {/* Delete Booking Confirmation Modal */}
+      <AdminModal open={Boolean(delBkTarget)} onClose={() => setDelBkTarget(null)} title="Delete Booking?" subtitle={`Permanently delete ${delBkTarget?.customer_name ?? ''}'s booking and free its slot?`} role="alertdialog" size="sm" busy={Boolean(delBkTarget && busyKey === `bk:del:${delBkTarget.id}`)}>
+        <div className="flex justify-end gap-2 pt-2">
+          <button type="button" onClick={() => setDelBkTarget(null)} className="rounded-lg border border-border px-4 py-2 text-xs font-semibold">Cancel</button>
+          <button
+            type="button"
+            onClick={async () => {
+              if (!delBkTarget) return;
+              const ok = await runAction(`bk:del:${delBkTarget.id}`, 'Deleting booking...', async () => {
+                const res = await fetch(`/api/v1/bookings/${delBkTarget.id}`, { method: 'DELETE' });
+                await readApiJson(res, 'Could not delete booking');
+                await fetchAll();
+                return true;
+              }, 'Booking deleted.');
+              if (ok) setDelBkTarget(null);
+            }}
+            className="rounded-lg bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700"
+          >
+            Delete Permanently
+          </button>
+        </div>
       </AdminModal>
     </div>
   );

@@ -214,8 +214,14 @@ export function CommerceConsole() {
   const [oNextStatus, setONextStatus] = useState<FulfillmentStatus>('confirmed');
   const [oTrackCode, setOTrackCode] = useState('');
   const [oTrackUrl, setOTrackUrl] = useState('');
+  const [oCustName, setOCustName] = useState('');
+  const [oCustPhone, setOCustPhone] = useState('');
+  const [oCustEmail, setOCustEmail] = useState('');
+  const [oShipAddr, setOShipAddr] = useState('');
   const [oNotes, setONotes] = useState('');
+  const [oOfflineRef, setOOfflineRef] = useState('');
   const [oNotify, setONotify] = useState(true);
+  const [deleteOrderTarget, setDeleteOrderTarget] = useState<OrderRow | null>(null);
   const [createOrderOpen, setCreateOrderOpen] = useState(false);
   const [coName, setCoName] = useState('');
   const [coPhone, setCoPhone] = useState('');
@@ -434,7 +440,12 @@ export function CommerceConsole() {
     setONextStatus(o.fulfillment_status);
     setOTrackCode(o.tracking_code ?? '');
     setOTrackUrl(o.tracking_url ?? '');
+    setOCustName(o.customer_name ?? '');
+    setOCustPhone(o.customer_phone_e164 ?? '');
+    setOCustEmail(o.customer_email ?? '');
+    setOShipAddr(o.shipping_address ?? '');
     setONotes(o.notes ?? '');
+    setOOfflineRef('');
     const res = await fetch(`/api/v1/orders/${o.id}`, { cache: 'no-store' });
     if (res.ok) {
       const body = (await res.json()) as { data?: OrderRow & { events?: OrderEventRow[] } };
@@ -442,22 +453,33 @@ export function CommerceConsole() {
     }
   }
 
-  async function handleUpdateOrder(generatePaymentLink = false) {
+  async function handleUpdateOrder(opts: { generatePaymentLink?: boolean; markOfflinePaid?: boolean; forceStatus?: FulfillmentStatus } = {}) {
     if (!activeOrder) return;
+    const statusToSave = opts.forceStatus ?? oNextStatus;
     await runAction(
-      generatePaymentLink ? 'ord:paylink' : 'ord:update',
-      generatePaymentLink ? 'Generating tenant payment link...' : 'Updating order & notifying customer...',
+      opts.generatePaymentLink ? 'ord:paylink' : opts.markOfflinePaid ? 'ord:markpaid' : 'ord:update',
+      opts.generatePaymentLink
+        ? 'Generating tenant payment link...'
+        : opts.markOfflinePaid
+          ? 'Verifying manual payment & confirming order...'
+          : 'Updating order & notifying customer...',
       async () => {
         const res = await fetch(`/api/v1/orders/${activeOrder.id}`, {
           method: 'PATCH',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({
-            fulfillmentStatus: oNextStatus,
+            fulfillmentStatus: statusToSave,
             trackingCode: oTrackCode.trim() || null,
             trackingUrl: oTrackUrl.trim() || null,
+            customerName: oCustName.trim() || undefined,
+            customerPhone: oCustPhone.trim() || null,
+            customerEmail: oCustEmail.trim() || '',
+            shippingAddress: oShipAddr.trim() || null,
             notes: oNotes.trim() || null,
             notifyCustomer: oNotify,
-            generatePaymentLink,
+            generatePaymentLink: Boolean(opts.generatePaymentLink),
+            markOfflinePaid: Boolean(opts.markOfflinePaid),
+            offlineRefNote: oOfflineRef.trim() || undefined,
           }),
         });
         const body = await readApiJson<{ error?: string; data?: OrderRow; checkout?: { checkoutUrl?: string | null; publicResultUrl?: string } }>(
@@ -469,7 +491,10 @@ export function CommerceConsole() {
           const freshRes = await fetch(`/api/v1/orders/${activeOrder.id}`, { cache: 'no-store' });
           if (freshRes.ok) {
             const fresh = (await freshRes.json()) as { data?: OrderRow & { events?: OrderEventRow[] } };
-            if (fresh.data) setActiveOrder(fresh.data);
+            if (fresh.data) {
+              setActiveOrder(fresh.data);
+              setONextStatus(fresh.data.fulfillment_status);
+            }
           }
         }
         const payLink = body.checkout?.checkoutUrl ?? body.checkout?.publicResultUrl;
@@ -478,8 +503,49 @@ export function CommerceConsole() {
         }
         return payLink;
       },
-      generatePaymentLink ? 'Payment link created & copied to clipboard.' : 'Order updated.'
+      opts.generatePaymentLink
+        ? 'Payment link created & copied to clipboard.'
+        : opts.markOfflinePaid
+          ? 'Payment marked verified and customer notified!'
+          : 'Order updated.'
     );
+  }
+
+  async function handleQuickOrderStatus(o: OrderRow, next: FulfillmentStatus) {
+    await runAction(
+      `ord:q:${o.id}`,
+      `Updating order to ${next}...`,
+      async () => {
+        const res = await fetch(`/api/v1/orders/${o.id}`, {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ fulfillmentStatus: next, notifyCustomer: true }),
+        });
+        await readApiJson(res, 'Could not update order status');
+        await loadAll();
+        return true;
+      },
+      `Order ${o.order_number ?? ''} marked ${next}.`
+    );
+  }
+
+  async function handleDeleteOrder() {
+    if (!deleteOrderTarget) return;
+    const ok = await runAction(
+      `ord:del:${deleteOrderTarget.id}`,
+      'Deleting order...',
+      async () => {
+        const res = await fetch(`/api/v1/orders/${deleteOrderTarget.id}`, { method: 'DELETE' });
+        await readApiJson(res, 'Could not delete order');
+        await loadAll();
+        return true;
+      },
+      'Order deleted and reserved stock released.'
+    );
+    if (ok) {
+      setDeleteOrderTarget(null);
+      setActiveOrder(null);
+    }
   }
 
   async function handleCreateManualOrder(e: React.FormEvent) {
@@ -623,6 +689,7 @@ export function CommerceConsole() {
             subtitle={`Visitors can scan this QR code, open your link directly, or message SHOP / ORDER / MY ORDERS on WhatsApp — isolated to ${settings.tenantName}.`}
             shareText={buildShopLinkMessage({ businessName: settings.tenantName, shopUrl: settings.shopUrl })}
             filenameSlug={settings.slug || 'bizvoxa-shop'}
+            openLabel="Open Store"
           />
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#009F88]/30 bg-[#E6F4EE]/50 px-4 py-2.5 text-xs text-[#00473D] dark:bg-[#009F88]/10 dark:text-[#6EE7B7]">
             <span>
@@ -917,6 +984,16 @@ export function CommerceConsole() {
                         </td>
                         <td className="px-4 py-3">
                           <div className="flex flex-wrap justify-end gap-1.5">
+                            {o.fulfillment_status === 'new' && (
+                              <button type="button" onClick={() => void handleQuickOrderStatus(o, 'confirmed')} className="rounded bg-[#006B5C] px-2 py-1 font-semibold text-white hover:bg-[#00584B]">
+                                Accept
+                              </button>
+                            )}
+                            {['confirmed', 'packed', 'shipped', 'out_for_delivery', 'delivered'].includes(o.fulfillment_status) && (
+                              <button type="button" onClick={() => void handleQuickOrderStatus(o, 'completed')} className="rounded border border-[#006B5C] px-2 py-1 font-semibold text-[#006B5C] hover:bg-[#E6F4EE]/50">
+                                Complete
+                              </button>
+                            )}
                             <button type="button" onClick={() => void openOrderDetail(o)} className="rounded border border-border px-2 py-1 font-semibold hover:bg-muted">
                               Manage
                             </button>
@@ -1225,6 +1302,26 @@ export function CommerceConsole() {
               </div>
 
               <div className="grid gap-3 sm:grid-cols-3">
+                <label className="font-medium">Customer Name
+                  <input value={oCustName} onChange={(e) => setOCustName(e.target.value)} className="mt-1 w-full rounded border border-border bg-background px-2.5 py-1.5 text-xs" />
+                </label>
+                <label className="font-medium">Phone / WhatsApp
+                  <input value={oCustPhone} onChange={(e) => setOCustPhone(e.target.value)} className="mt-1 w-full rounded border border-border bg-background px-2.5 py-1.5 text-xs" />
+                </label>
+                <label className="font-medium">Email
+                  <input type="email" value={oCustEmail} onChange={(e) => setOCustEmail(e.target.value)} className="mt-1 w-full rounded border border-border bg-background px-2.5 py-1.5 text-xs" />
+                </label>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="font-medium">Shipping Address
+                  <input value={oShipAddr} onChange={(e) => setOShipAddr(e.target.value)} className="mt-1 w-full rounded border border-border bg-background px-2.5 py-1.5 text-xs" />
+                </label>
+                <label className="font-medium">Internal / Order Notes
+                  <input value={oNotes} onChange={(e) => setONotes(e.target.value)} className="mt-1 w-full rounded border border-border bg-background px-2.5 py-1.5 text-xs" />
+                </label>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-3">
                 <label className="font-medium">Fulfilment Status
                   <select value={oNextStatus} onChange={(e) => setONextStatus(e.target.value as FulfillmentStatus)} className="mt-1 w-full rounded border border-border bg-background px-2.5 py-1.5 text-xs">
                     {FULFILLMENT_OPTIONS.map((st) => <option key={st} value={st}>{st.replaceAll('_', ' ')}</option>)}
@@ -1237,15 +1334,31 @@ export function CommerceConsole() {
                   <input value={oTrackUrl} onChange={(e) => setOTrackUrl(e.target.value)} className="mt-1 w-full rounded border border-border bg-background px-2.5 py-1.5 text-xs" placeholder="https://..." />
                 </label>
               </div>
+
+              {bal > 0 && activeOrder.fulfillment_status !== 'cancelled' && (
+                <div className="space-y-2 rounded-lg border border-[#009F88]/30 bg-[#E6F4EE]/40 p-3">
+                  <p className="font-bold text-[#00473D]">Manual Payment Verification (UPI / Bank / Cash)</p>
+                  <div className="flex flex-wrap gap-2">
+                    <input value={oOfflineRef} onChange={(e) => setOOfflineRef(e.target.value)} placeholder="UTR / Bank / Cash receipt reference..." className="min-w-[200px] flex-1 rounded border border-border bg-white px-2.5 py-1.5 text-xs text-[#101828]" />
+                    <button type="button" onClick={() => void handleUpdateOrder({ markOfflinePaid: true })} className="rounded-lg bg-[#006B5C] px-3 py-1.5 font-semibold text-white hover:bg-[#00584B]">
+                      Verify &amp; Mark Paid ({formatMinor(bal, activeOrder.currency)})
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <label className="flex items-center gap-2">
                 <input type="checkbox" checked={oNotify} onChange={(e) => setONotify(e.target.checked)} />
                 Send Email &amp; WhatsApp status update to customer
               </label>
 
               <div className="flex flex-wrap gap-2">
-                <button type="button" onClick={() => void handleUpdateOrder(false)} className="rounded-lg bg-[#006B5C] px-3.5 py-2 font-semibold text-white hover:bg-[#00584B]">Save Update</button>
+                <button type="button" onClick={() => void handleUpdateOrder()} className="rounded-lg bg-[#006B5C] px-3.5 py-2 font-semibold text-white hover:bg-[#00584B]">Save Update</button>
+                {activeOrder.fulfillment_status !== 'cancelled' && activeOrder.fulfillment_status !== 'completed' && (
+                  <button type="button" onClick={() => void handleUpdateOrder({ forceStatus: 'cancelled' })} className="rounded-lg border border-red-300 px-3 py-2 font-semibold text-red-700 hover:bg-red-50">Reject / Cancel</button>
+                )}
                 {bal > 0 && activeOrder.fulfillment_status !== 'cancelled' && (
-                  <button type="button" onClick={() => void handleUpdateOrder(true)} className="rounded-lg border border-[#006B5C] px-3.5 py-2 font-semibold text-[#006B5C] hover:bg-[#E6F4EE]/50">Generate &amp; Copy Pay Link</button>
+                  <button type="button" onClick={() => void handleUpdateOrder({ generatePaymentLink: true })} className="rounded-lg border border-[#006B5C] px-3.5 py-2 font-semibold text-[#006B5C] hover:bg-[#E6F4EE]/50">Generate &amp; Copy Pay Link</button>
                 )}
                 <button type="button" onClick={() => void navigator.clipboard.writeText(trackUrl)} className="inline-flex items-center gap-1 rounded-lg border border-border px-3 py-2 font-semibold hover:bg-muted">
                   <Copy className="h-3 w-3" /> Copy Tracker URL
@@ -1253,10 +1366,20 @@ export function CommerceConsole() {
                 <a href={`/track/${ref}`} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 rounded-lg border border-border px-3 py-2 font-semibold hover:bg-muted">
                   <ExternalLink className="h-3 w-3" /> Open Tracker
                 </a>
+                {activeOrder.customer_phone_e164 && (
+                  <a href={buildWhatsAppShareUrl({ phone: activeOrder.customer_phone_e164, message: `Order *${ref}* update: Status *${activeOrder.fulfillment_status.toUpperCase()}*, Payment *${activeOrder.payment_status.toUpperCase()}*. Track here: ${trackUrl}` })} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 rounded-lg border border-[#006B5C]/40 px-3 py-2 font-semibold text-[#00473D] hover:bg-[#E6F4EE]/50">
+                    <MessageCircle className="h-3 w-3" /> WhatsApp Customer
+                  </a>
+                )}
                 {activeOrder.payment_status === 'paid' && activeOrder.payment_intent_id && (
                   <a href={`/api/payments/receipt/${activeOrder.payment_intent_id}?format=pdf`} className="inline-flex items-center gap-1 rounded-lg border border-border px-3 py-2 font-semibold hover:bg-muted">
                     <FileDown className="h-3 w-3" /> Receipt PDF
                   </a>
+                )}
+                {activeOrder.payment_status !== 'paid' && activeOrder.payment_status !== 'partial' && (
+                  <button type="button" onClick={() => setDeleteOrderTarget(activeOrder)} className="inline-flex items-center gap-1 rounded-lg border border-red-300/60 px-3 py-2 font-semibold text-red-700 hover:bg-red-50">
+                    <Trash2 className="h-3 w-3" /> Delete
+                  </button>
                 )}
               </div>
 
@@ -1273,6 +1396,22 @@ export function CommerceConsole() {
             </div>
           );
         })()}
+      </AdminModal>
+
+      {/* DELETE ORDER CONFIRMATION MODAL */}
+      <AdminModal
+        open={Boolean(deleteOrderTarget)}
+        onClose={() => setDeleteOrderTarget(null)}
+        title="Delete Order?"
+        subtitle={`Permanently delete ${deleteOrderTarget?.order_number ?? 'this order'} and release any reserved stock?`}
+        role="alertdialog"
+        size="sm"
+        busy={Boolean(deleteOrderTarget && busyKey === `ord:del:${deleteOrderTarget.id}`)}
+      >
+        <div className="flex justify-end gap-2 pt-2">
+          <button type="button" onClick={() => setDeleteOrderTarget(null)} className="rounded-lg border border-border px-4 py-2 text-xs font-semibold hover:bg-muted">Cancel</button>
+          <button type="button" onClick={() => void handleDeleteOrder()} className="rounded-lg bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700">Delete Order</button>
+        </div>
       </AdminModal>
 
       {/* CREATE MANUAL ORDER MODAL */}

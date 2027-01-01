@@ -20,12 +20,14 @@ export function ShareQrCard({
   subtitle,
   shareText,
   filenameSlug = 'bizvoxa-form',
+  openLabel = 'Open Form',
 }: {
   url: string;
   title: string;
   subtitle?: string;
   shareText?: string;
   filenameSlug?: string;
+  openLabel?: string;
 }) {
   const [qrPngUrl, setQrPngUrl] = useState('');
   const [qrSvgText, setQrSvgText] = useState('');
@@ -149,7 +151,7 @@ export function ShareQrCard({
             className="inline-flex min-h-[34px] items-center gap-1.5 rounded-md border border-border bg-background px-3 text-xs font-semibold text-foreground hover:bg-muted"
           >
             <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-            Open Form
+            {openLabel}
           </a>
           <button
             type="button"

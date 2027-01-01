@@ -81,6 +81,23 @@ export async function GET(
     }
   }
 
+  // Fallback to latest order under THIS tenant if contact wasn't synced or missed email
+  if (!name || !email) {
+    const { data: lastOrder } = await admin
+      .from('orders')
+      .select('customer_name, customer_email')
+      .eq('tenant_id', tenant.id)
+      .eq('customer_phone_e164', phoneE164)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (lastOrder) {
+      if (!name && lastOrder.customer_name) name = lastOrder.customer_name.trim();
+      if (!email && lastOrder.customer_email) email = lastOrder.customer_email.trim();
+    }
+  }
+
   if (!name && !email && !company) {
     return NextResponse.json({ found: false }, { headers: { 'Cache-Control': 'no-store' } });
   }

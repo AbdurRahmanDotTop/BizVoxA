@@ -14,8 +14,10 @@ import {
   Plus,
   Search,
   ShoppingCart,
+  Sparkles,
   Trash2,
 } from 'lucide-react';
+import { useRef } from 'react';
 import { BizVoxaLogo } from '@/components/bizvoxa/bizvoxa-logo';
 import { PaymentMethodDetails } from '@/components/bizvoxa/payment-method-details';
 import { launchGatewayCheckout } from '@/components/bizvoxa/gateway-checkout-launcher';
@@ -113,6 +115,22 @@ export function PublicShopClient({ slug }: { slug: string }) {
   const [payChoice, setPayChoice] = useState<'gateway' | 'pay_later'>('gateway');
   const [selectedConnId, setSelectedConnId] = useState('');
   const [utrRef, setUtrRef] = useState('');
+  const [custCompany, setCustCompany] = useState('');
+  const [lookupState, setLookupState] = useState<'idle' | 'loading' | 'found' | 'not_found'>('idle');
+  const lastLookupRef = useRef('');
+  const [channelFromUrl, setChannelFromUrl] = useState<'store_url' | 'qr_code'>('store_url');
+
+  // Track Orders by Phone + Email/Ref modal
+  const [trackOpen, setTrackOpen] = useState(false);
+  const [trackPhone, setTrackPhone] = useState('');
+  const [trackVerify, setTrackVerify] = useState('');
+  const [trackBusy, setTrackBusy] = useState(false);
+  const [trackErr, setTrackErr] = useState<string | null>(null);
+  const [trackResults, setTrackResults] = useState<{
+    orders: Array<{ id: string; ref: string; status: string; paymentStatus: string; totalMinor: number; amountPaidMinor: number; currency: string; createdAt: string; items: Array<{ name_snapshot: string; quantity: number }>; trackUrl: string }>;
+    bookings: Array<{ id: string; ref: string; status: string; serviceName: string; bookingKind: string; startsAt: string; priceMinor: number; currency: string; trackUrl: string }>;
+  } | null>(null);
+
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [confirmed, setConfirmed] = useState<{
@@ -126,6 +144,10 @@ export function PublicShopClient({ slug }: { slug: string }) {
   } | null>(null);
 
   useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const ch = new URLSearchParams(window.location.search).get('channel');
+      if (ch === 'qr_code') setChannelFromUrl('qr_code');
+    }
     let cancelled = false;
     fetch(`/api/public/shop/${encodeURIComponent(slug)}`, { cache: 'no-store' })
       .then(async (r) => {
@@ -148,6 +170,66 @@ export function PublicShopClient({ slug }: { slug: string }) {
       });
     return () => { cancelled = true; };
   }, [slug]);
+
+  useEffect(() => {
+    const digits = custPhone.replace(/\D/g, '');
+    if (digits.length < 10) {
+      lastLookupRef.current = '';
+      setLookupState('idle');
+      return;
+    }
+    if (digits === lastLookupRef.current) return;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setLookupState('loading');
+      try {
+        const res = await fetch(`/api/public/book/${encodeURIComponent(slug)}/contact-lookup?phone=${encodeURIComponent(custPhone.trim())}`, { cache: 'no-store' });
+        if (cancelled) return;
+        lastLookupRef.current = digits;
+        if (!res.ok) { setLookupState('idle'); return; }
+        const body = (await res.json()) as { found?: boolean; contact?: { name?: string; email?: string; company?: string } };
+        if (body.found && body.contact) {
+          if (body.contact.name) setCustName((prev) => prev || body.contact!.name!);
+          if (body.contact.email) setCustEmail((prev) => prev || body.contact!.email!);
+          if (body.contact.company) setCustCompany((prev) => prev || body.contact!.company!);
+          setLookupState('found');
+        } else {
+          setLookupState('not_found');
+        }
+      } catch {
+        if (!cancelled) setLookupState('idle');
+      }
+    }, 350);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [custPhone, slug]);
+
+  async function handleLookupOrders(e: React.FormEvent) {
+    e.preventDefault();
+    setTrackBusy(true);
+    setTrackErr(null);
+    setTrackResults(null);
+    try {
+      const res = await fetch('/api/public/track/lookup', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ slug, phone: trackPhone.trim(), verification: trackVerify.trim() }),
+      });
+      const body = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        orders?: NonNullable<typeof trackResults>['orders'];
+        bookings?: NonNullable<typeof trackResults>['bookings'];
+      };
+      if (!res.ok) {
+        setTrackErr(body.error ?? 'Could not retrieve orders.');
+        return;
+      }
+      setTrackResults({ orders: body.orders ?? [], bookings: body.bookings ?? [] });
+    } catch {
+      setTrackErr('Network error checking orders. Please retry.');
+    } finally {
+      setTrackBusy(false);
+    }
+  }
 
   const filteredItems = useMemo(() => {
     if (!data) return [];
@@ -203,7 +285,7 @@ export function PublicShopClient({ slug }: { slug: string }) {
           customerEmail: custEmail.trim() || undefined,
           shippingAddress: cartNeedsAddress ? custAddress.trim() : undefined,
           notes: custNotes.trim() || undefined,
-          channel: 'store_url',
+          channel: channelFromUrl,
           paymentModeChoice: payChoice,
           connectionId: payChoice === 'gateway' && selectedConnId ? selectedConnId : undefined,
           offlineReferenceNote: activePayOpt?.isOffline && utrRef.trim() ? utrRef.trim() : undefined,
@@ -282,7 +364,20 @@ export function PublicShopClient({ slug }: { slug: string }) {
               <p className="truncate text-[11px] text-[#475467]">{data.config.storeSubtitle || 'Official Catalogue, Orders & Bookings'}</p>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setTrackPhone(custPhone);
+                setTrackVerify(custEmail);
+                setTrackErr(null);
+                setTrackOpen(true);
+              }}
+              className="inline-flex items-center gap-1 rounded-lg border border-[#E4E9F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#101828] hover:bg-[#F7F9FC]"
+            >
+              <Search className="h-3.5 w-3.5 text-[#006B5C]" aria-hidden="true" />
+              Track Orders
+            </button>
             {data.bookingServices.length > 0 && (
               <Link href={`/book/${slug}`} className="inline-flex items-center gap-1 rounded-lg border border-[#E4E9F0] bg-white px-3 py-1.5 text-xs font-semibold text-[#101828] hover:bg-[#F7F9FC]">
                 <CalendarCheck className="h-3.5 w-3.5 text-[#006B5C]" aria-hidden="true" />
@@ -425,12 +520,42 @@ export function PublicShopClient({ slug }: { slug: string }) {
         )}
       </main>
 
-      {/* Cart & Checkout Modal */}
-      <AdminModal open={cartOpen} onClose={() => setCartOpen(false)} title={`Checkout · ${cartCount} item(s)`} subtitle="Totals, tax, shipping & advance amounts are verified securely on the server." size="lg" busy={submitting}>
+      {/* Cart & Checkout Modal — Submit footer pinned so Place Order is ALWAYS reachable! */}
+      <AdminModal
+        open={cartOpen}
+        onClose={() => setCartOpen(false)}
+        title={`Checkout · ${cartCount} item(s)`}
+        subtitle="Totals, tax, shipping & advance amounts are verified securely on the server."
+        size="lg"
+        busy={submitting}
+        footer={
+          cart.length > 0 ? (
+            <>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => setCartOpen(false)}
+                className="w-full rounded-lg border border-border px-4 py-2 text-xs font-semibold hover:bg-muted sm:w-auto"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                form="shop-checkout-form"
+                disabled={submitting}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#006B5C] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#00584B] disabled:opacity-60 sm:w-auto"
+              >
+                {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {submitting ? 'Placing Order...' : `Place Order (${formatMinor(cartSubtotal, cart[0]?.currency || data.currency)})`}
+              </button>
+            </>
+          ) : undefined
+        }
+      >
         {cart.length === 0 ? (
           <p className="py-6 text-center text-sm text-muted-foreground">Your cart is empty.</p>
         ) : (
-          <form onSubmit={(e) => void handleCheckout(e)} className="space-y-4 text-xs">
+          <form id="shop-checkout-form" onSubmit={(e) => void handleCheckout(e)} className="space-y-4 text-xs">
             <ul className="divide-y divide-border rounded-lg border border-border">
               {cart.map((c) => (
                 <li key={c.sku} className="flex flex-wrap items-center justify-between gap-2 p-3">
@@ -439,23 +564,40 @@ export function PublicShopClient({ slug }: { slug: string }) {
                     <p className="font-mono text-[10px] text-muted-foreground">{formatMinor(c.priceMinor, c.currency)} each</p>
                   </div>
                   <div className="flex items-center gap-2">
-                    <button type="button" onClick={() => setCart((p) => p.map((x) => (x.sku === c.sku ? { ...x, qty: Math.max(1, x.qty - 1) } : x)))} className="rounded border border-border p-1"><Minus className="h-3 w-3" /></button>
+                    <button type="button" aria-label="Decrease quantity" onClick={() => setCart((p) => p.map((x) => (x.sku === c.sku ? { ...x, qty: Math.max(1, x.qty - 1) } : x)))} className="rounded border border-border p-1"><Minus className="h-3 w-3" /></button>
                     <span className="w-6 text-center font-mono font-bold">{c.qty}</span>
-                    <button type="button" onClick={() => setCart((p) => p.map((x) => (x.sku === c.sku ? { ...x, qty: x.maxStock !== null ? Math.min(x.maxStock, x.qty + 1) : x.qty + 1 } : x)))} className="rounded border border-border p-1"><Plus className="h-3 w-3" /></button>
-                    <button type="button" onClick={() => setCart((p) => p.filter((x) => x.sku !== c.sku))} className="rounded p-1 text-red-600"><Trash2 className="h-3.5 w-3.5" /></button>
+                    <button type="button" aria-label="Increase quantity" onClick={() => setCart((p) => p.map((x) => (x.sku === c.sku ? { ...x, qty: x.maxStock !== null ? Math.min(x.maxStock, x.qty + 1) : x.qty + 1 } : x)))} className="rounded border border-border p-1"><Plus className="h-3 w-3" /></button>
+                    <button type="button" aria-label="Remove item" onClick={() => setCart((p) => p.filter((x) => x.sku !== c.sku))} className="rounded p-1 text-red-600"><Trash2 className="h-3.5 w-3.5" /></button>
                   </div>
                 </li>
               ))}
             </ul>
             <p className="text-right font-mono text-sm font-bold">Subtotal: {formatMinor(cartSubtotal, cart[0]?.currency || data.currency)}</p>
 
-            {errorMsg && <div className="rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-red-800">{errorMsg}</div>}
+            {errorMsg && <div role="alert" className="rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-red-800">{errorMsg}</div>}
+
+            {/* Phone-first autofill for returning customers */}
+            <div className="space-y-1">
+              <label className="block font-medium">WhatsApp / Contact Number *
+                <input required minLength={7} type="tel" value={custPhone} onChange={(e) => setCustPhone(e.target.value)} placeholder="+91 98XXXXXXXX" className="mt-1 w-full rounded border border-border bg-background px-3 py-2 text-sm" />
+              </label>
+              {lookupState === 'loading' && (
+                <p className="inline-flex items-center gap-1 text-[11px] text-muted-foreground"><Loader2 className="h-3 w-3 animate-spin" /> Checking saved customer details...</p>
+              )}
+              {lookupState === 'found' && (
+                <p className="inline-flex items-center gap-1 rounded bg-[#E6F4EE] px-2 py-1 text-[11px] font-medium text-[#00473D]">
+                  <Sparkles className="h-3 w-3 shrink-0" /> Welcome back! Existing details autofilled — edit any field below if needed.
+                </p>
+              )}
+            </div>
 
             <div className="grid gap-3 sm:grid-cols-2">
               <label className="font-medium">Full Name *<input required minLength={2} value={custName} onChange={(e) => setCustName(e.target.value)} className="mt-1 w-full rounded border border-border bg-background px-3 py-2 text-sm" /></label>
-              <label className="font-medium">WhatsApp / Phone *<input required minLength={7} value={custPhone} onChange={(e) => setCustPhone(e.target.value)} placeholder="+91 98XXXXXXXX" className="mt-1 w-full rounded border border-border bg-background px-3 py-2 text-sm" /></label>
+              <label className="font-medium">Email Address (for receipt &amp; tracking)<input type="email" value={custEmail} onChange={(e) => setCustEmail(e.target.value)} className="mt-1 w-full rounded border border-border bg-background px-3 py-2 text-sm" /></label>
             </div>
-            <label className="block font-medium">Email Address (for receipt &amp; updates)<input type="email" value={custEmail} onChange={(e) => setCustEmail(e.target.value)} className="mt-1 w-full rounded border border-border bg-background px-3 py-2 text-sm" /></label>
+            {custCompany && (
+              <label className="block font-medium">Company (optional)<input value={custCompany} onChange={(e) => setCustCompany(e.target.value)} className="mt-1 w-full rounded border border-border bg-background px-3 py-2 text-sm" /></label>
+            )}
             {cartNeedsAddress && (
               <label className="block font-medium">Delivery Address *<textarea required rows={2} value={custAddress} onChange={(e) => setCustAddress(e.target.value)} className="mt-1 w-full rounded border border-border bg-background px-3 py-2 text-sm" placeholder="Flat, street, city, state, pincode" /></label>
             )}
@@ -471,7 +613,7 @@ export function PublicShopClient({ slug }: { slug: string }) {
                 </label>
               )}
               {payChoice === 'gateway' && data.paymentOptions.length > 0 && (
-                <select value={selectedConnId} onChange={(e) => setSelectedConnId(e.target.value)} className="w-full rounded border border-border bg-background px-3 py-2 text-sm">
+                <select aria-label="Select payment gateway" value={selectedConnId} onChange={(e) => setSelectedConnId(e.target.value)} className="w-full rounded border border-border bg-background px-3 py-2 text-sm">
                   {data.paymentOptions.map((po) => (
                     <option key={po.connectionId} value={po.connectionId}>{po.label} ({po.isOffline ? 'Manual Verify' : po.environment})</option>
                   ))}
@@ -487,7 +629,7 @@ export function PublicShopClient({ slug }: { slug: string }) {
                     formattedAmount={formatMinor(cartSubtotal, cart[0]?.currency || data.currency)}
                     referenceNote={`Store Order · ${data.tenant.name}`}
                   />
-                  <input value={utrRef} onChange={(e) => setUtrRef(e.target.value)} placeholder="Optional UTR / Reference number if paid" className="w-full rounded border border-border bg-background px-3 py-2 text-xs" />
+                  <input value={utrRef} onChange={(e) => setUtrRef(e.target.value)} placeholder="Optional UTR / Reference number if already paid" className="w-full rounded border border-border bg-background px-3 py-2 text-xs" />
                 </div>
               )}
               {(data.config.allowPayLater || data.paymentOptions.length === 0) && (
@@ -497,15 +639,65 @@ export function PublicShopClient({ slug }: { slug: string }) {
                 </label>
               )}
             </div>
-
-            <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setCartOpen(false)} className="rounded-lg border border-border px-4 py-2 font-semibold">Cancel</button>
-              <button type="submit" disabled={submitting} className="inline-flex items-center gap-1.5 rounded-lg bg-[#006B5C] px-4 py-2 font-semibold text-white hover:bg-[#00584B] disabled:opacity-60">
-                {submitting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                Place Order
-              </button>
-            </div>
           </form>
+        )}
+      </AdminModal>
+
+      {/* Track Orders & Bookings by Registered Phone + Verification Modal */}
+      <AdminModal
+        open={trackOpen}
+        onClose={() => setTrackOpen(false)}
+        title="Track Your Orders & Bookings"
+        subtitle={`Enter your contact number plus your registered email or reference ID to view orders with ${data.tenant.name}.`}
+        size="md"
+        busy={trackBusy}
+      >
+        <form onSubmit={(e) => void handleLookupOrders(e)} className="space-y-3 text-xs">
+          <label className="block font-medium">Registered Phone / WhatsApp Number *
+            <input required minLength={7} type="tel" value={trackPhone} onChange={(e) => setTrackPhone(e.target.value)} placeholder="+91 98XXXXXXXX" className="mt-1 w-full rounded border border-border bg-background px-3 py-2 text-sm" />
+          </label>
+          <label className="block font-medium">Verification: Email Address or Order/Booking Ref *
+            <input required minLength={3} value={trackVerify} onChange={(e) => setTrackVerify(e.target.value)} placeholder="you@example.com or ORD-2027-XXXXXX" className="mt-1 w-full rounded border border-border bg-background px-3 py-2 text-sm" />
+          </label>
+          {trackErr && <div role="alert" className="rounded bg-red-50 px-3 py-2 text-red-800">{trackErr}</div>}
+          <button type="submit" disabled={trackBusy} className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#006B5C] px-4 py-2 font-semibold text-white">
+            {trackBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+            Find My Orders &amp; Bookings
+          </button>
+        </form>
+        {trackResults && (
+          <div className="mt-4 space-y-3 text-xs">
+            <p className="font-bold text-foreground">Orders ({trackResults.orders.length})</p>
+            {trackResults.orders.length === 0 ? (
+              <p className="text-muted-foreground">No orders found for this number.</p>
+            ) : (
+              trackResults.orders.map((o) => (
+                <div key={o.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border p-3">
+                  <div>
+                    <p className="font-mono font-bold">{o.ref} · <span className="uppercase text-[#006B5C]">{o.status}</span></p>
+                    <p className="text-muted-foreground">{o.items.map((i) => `${i.name_snapshot} ×${i.quantity}`).join(', ')}</p>
+                    <p className="font-mono">{formatMinor(o.totalMinor, o.currency)} · {o.paymentStatus}</p>
+                  </div>
+                  <a href={o.trackUrl} className="rounded border border-[#006B5C] px-2.5 py-1 font-semibold text-[#006B5C]">Track</a>
+                </div>
+              ))
+            )}
+            <p className="pt-2 font-bold text-foreground">Bookings ({trackResults.bookings.length})</p>
+            {trackResults.bookings.length === 0 ? (
+              <p className="text-muted-foreground">No bookings found for this number.</p>
+            ) : (
+              trackResults.bookings.map((b) => (
+                <div key={b.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border p-3">
+                  <div>
+                    <p className="font-mono font-bold">{b.ref} · <span className="uppercase text-[#006B5C]">{b.status}</span></p>
+                    <p className="text-muted-foreground">{b.serviceName} ({b.bookingKind})</p>
+                    <p className="font-mono">{new Date(b.startsAt).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}</p>
+                  </div>
+                  <a href={b.trackUrl} className="rounded border border-[#006B5C] px-2.5 py-1 font-semibold text-[#006B5C]">Track</a>
+                </div>
+              ))
+            )}
+          </div>
         )}
       </AdminModal>
 

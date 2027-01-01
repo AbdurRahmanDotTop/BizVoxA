@@ -200,16 +200,23 @@ export async function createTenantCheckoutForPurpose(params: {
   }
 
   if (isOffline) {
-    if (params.offlineReferenceNote) {
-      await admin.from('offline_payment_records').insert({
+    const cleanRefNote =
+      params.offlineReferenceNote?.trim() || 'Awaiting customer UTR / manual verification';
+    const { data: offRow, error: offErr } = await admin
+      .from('offline_payment_records')
+      .insert({
         intent_id: intent.id,
         tenant_id: tenantId,
         method: providerKey,
         claimed_amount_minor: Math.round(params.amountMinor),
         currency: params.currency.toUpperCase(),
-        reference_note: params.offlineReferenceNote.slice(0, 400),
-        status: 'pending',
-      });
+        reference_note: cleanRefNote.slice(0, 400),
+        status: 'offline_awaiting_verification',
+      })
+      .select('id')
+      .maybeSingle();
+    if (offErr) {
+      console.error('[order-server] offline_payment_records insert error:', offErr.message);
     }
     const rawCfg = (conn.public_config ?? {}) as Record<string, unknown>;
     return {
@@ -219,7 +226,7 @@ export async function createTenantCheckoutForPurpose(params: {
       checkoutMode: 'manual',
       checkoutUrl: null,
       publicResultUrl,
-      gatewayPayloadMeta: null,
+      gatewayPayloadMeta: offRow?.id ? { offlineClaimId: offRow.id } : null,
       offlineDetails: {
         connectionId: conn.id,
         provider: providerKey,
