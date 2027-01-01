@@ -17,6 +17,7 @@ import { AdminFeedbackBanner, readApiJson, useAdminAction } from './super-admin/
 import {
   DEFAULT_TAWK_CONFIG,
   PROVIDER_ID_PATTERNS,
+  normalizeProviderContainerId,
   type LoadStrategy,
   type TawkPosition,
   type TrackingProvider,
@@ -397,17 +398,42 @@ export function TrackingTagsAdmin() {
         </label>
 
         <label className="text-xs font-medium text-foreground">
-          Container ID
+          Container ID / Embed URL
           <input
             required
             value={form.containerId}
-            onChange={(e) => setForm({ ...form, containerId: e.target.value.trim() })}
+            onChange={(e) => setForm({ ...form, containerId: e.target.value })}
             placeholder={PROVIDER_ID_PATTERNS[form.provider].hint}
             className="mt-1 w-full rounded-md border border-border bg-card px-3 py-2 font-mono text-sm text-foreground"
           />
-          <span className="mt-1 block text-[11px] text-muted-foreground">
-            {PROVIDER_ID_PATTERNS[form.provider].hint}
-          </span>
+          {form.containerId.trim() && (() => {
+            const normalized = normalizeProviderContainerId(form.provider, form.containerId);
+            const valid = PROVIDER_ID_PATTERNS[form.provider].regex.test(normalized);
+            if (valid && normalized !== form.containerId.trim()) {
+              return (
+                <span className="mt-1 block text-[11px] font-semibold text-[#006B5C]">
+                  Auto-extracted ID: <code>{normalized}</code>
+                </span>
+              );
+            }
+            if (!valid) {
+              return (
+                <span className="mt-1 block text-[11px] text-[#BA1A1A]">
+                  {PROVIDER_ID_PATTERNS[form.provider].hint}
+                </span>
+              );
+            }
+            return (
+              <span className="mt-1 block text-[11px] text-muted-foreground">
+                Valid ID: <code>{normalized}</code>
+              </span>
+            );
+          })()}
+          {!form.containerId.trim() && (
+            <span className="mt-1 block text-[11px] text-muted-foreground">
+              {PROVIDER_ID_PATTERNS[form.provider].hint}
+            </span>
+          )}
         </label>
 
         <label className="text-xs font-medium text-foreground">

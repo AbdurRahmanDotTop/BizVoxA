@@ -35,13 +35,38 @@ export const PROVIDER_ID_PATTERNS: Record<TrackingProvider, { regex: RegExp; hin
   },
   tawk_to: {
     regex: /^[a-f0-9]{20,32}\/[a-z0-9]{6,20}$/i,
-    hint: 'Format: <propertyId>/<widgetId> (e.g. 64ab.../1h23...)',
+    hint: 'Accepts <propertyId>/<widgetId>, full embed.tawk.to URL, or pasted Tawk.to <script> snippet',
   },
   meta_pixel: {
     regex: /^\d{10,20}$/,
     hint: 'Format: 10–20 digit numeric Meta Pixel ID',
   },
 };
+
+/**
+ * Safely extracts only the validated provider ID from raw IDs, full embed URLs,
+ * or pasted vendor `<script>` snippets. Never stores or returns arbitrary HTML/JS.
+ */
+export function normalizeProviderContainerId(provider: TrackingProvider, raw: string): string {
+  const trimmed = raw.trim();
+  if (provider === 'tawk_to') {
+    // Reject obvious script injection payloads unless they match the exact official Tawk.to embed loader shape.
+    if (/^\s*https?:\/\/embed\.tawk\.to\/([a-f0-9]{20,32}\/[a-z0-9]{6,20})(?:[/?#].*)?\s*$/i.test(trimmed)) {
+      const m = trimmed.match(/^https?:\/\/embed\.tawk\.to\/([a-f0-9]{20,32}\/[a-z0-9]{6,20})/i);
+      if (m?.[1]) return m[1];
+    }
+    const isOfficialTawkSnippet =
+      /var\s+Tawk_API\s*=\s*Tawk_API/i.test(trimmed) &&
+      /s1\.src\s*=\s*['"]https:\/\/embed\.tawk\.to\/([a-f0-9]{20,32}\/[a-z0-9]{6,20})['"]/i.test(trimmed) &&
+      !/onerror\s*=|javascript:|alert\s*\(|eval\s*\(/i.test(trimmed);
+    if (isOfficialTawkSnippet) {
+      const m = trimmed.match(/s1\.src\s*=\s*['"]https:\/\/embed\.tawk\.to\/([a-f0-9]{20,32}\/[a-z0-9]{6,20})['"]/i);
+      if (m?.[1]) return m[1];
+    }
+    return trimmed.replace(/^\/+|\/+$/g, '');
+  }
+  return trimmed;
+}
 
 export const TawkThemeConfigSchema = z.object({
   enabled: z.boolean().default(true),
@@ -103,13 +128,17 @@ export const CreateTrackingTagSchema = z
   .object({
     name: z.string().trim().min(2).max(120),
     provider: z.enum(TRACKING_PROVIDERS),
-    containerId: z.string().trim().min(4).max(80),
+    containerId: z.string().trim().min(4).max(2000),
     enabled: z.boolean().default(true),
     scope: z.enum(TRACKING_SCOPES).default('all'),
     loadStrategy: z.enum(LOAD_STRATEGIES).default('afterInteractive'),
     sortOrder: z.number().int().min(0).max(999).default(0),
     configJson: TrackingConfigJsonSchema.default({}),
   })
+  .transform((val) => ({
+    ...val,
+    containerId: normalizeProviderContainerId(val.provider, val.containerId),
+  }))
   .superRefine((val, ctx) => {
     const spec = PROVIDER_ID_PATTERNS[val.provider];
     if (!spec.regex.test(val.containerId)) {
@@ -125,13 +154,19 @@ export const UpdateTrackingTagSchema = z
   .object({
     name: z.string().trim().min(2).max(120).optional(),
     provider: z.enum(TRACKING_PROVIDERS).optional(),
-    containerId: z.string().trim().min(4).max(80).optional(),
+    containerId: z.string().trim().min(4).max(2000).optional(),
     enabled: z.boolean().optional(),
     scope: z.enum(TRACKING_SCOPES).optional(),
     loadStrategy: z.enum(LOAD_STRATEGIES).optional(),
     sortOrder: z.number().int().min(0).max(999).optional(),
     configJson: TrackingConfigJsonSchema.optional(),
   })
+  .transform((val) => ({
+    ...val,
+    ...(val.provider && val.containerId
+      ? { containerId: normalizeProviderContainerId(val.provider, val.containerId) }
+      : {}),
+  }))
   .superRefine((val, ctx) => {
     if (val.provider && val.containerId) {
       const spec = PROVIDER_ID_PATTERNS[val.provider];
@@ -194,6 +229,10 @@ export function shouldLoadTagOnPath(scope: TrackingScope, pathname: string): boo
 export function buildGtmInitSnippet(): string {
   return `window.dataLayer = window.dataLayer || [];
 function gtag(){dataLayer.push(arguments);}
+if (!window.__bvxGtmStarted) {
+  window.__bvxGtmStarted = true;
+  window.dataLayer.push({'gtm.start': new Date().getTime(), event: 'gtm.js'});
+}
 gtag('js', new Date());`;
 }
 

@@ -6,6 +6,7 @@ import { createServiceClient } from '@/lib/supabase/service';
 import {
   PROVIDER_ID_PATTERNS,
   UpdateTrackingTagSchema,
+  normalizeProviderContainerId,
   type TrackingProvider,
 } from '@/lib/tracking/tags';
 
@@ -48,8 +49,10 @@ export async function PATCH(
 
     const parsed = UpdateTrackingTagSchema.safeParse(await request.json().catch(() => null));
     if (!parsed.success) {
+      const issues = parsed.error.flatten().fieldErrors;
+      const firstMsg = Object.values(issues).flat().find(Boolean);
       return NextResponse.json(
-        { error: 'Invalid tracking tag update payload', issues: parsed.error.flatten().fieldErrors },
+        { error: firstMsg ?? 'Invalid tracking tag update payload', issues },
         { status: 400 }
       );
     }
@@ -65,7 +68,10 @@ export async function PATCH(
     if (!existing) return NextResponse.json({ error: 'Tracking tag not found' }, { status: 404 });
 
     const effectiveProvider = (parsed.data.provider ?? existing.provider) as TrackingProvider;
-    const effectiveContainerId = parsed.data.containerId ?? existing.container_id;
+    const effectiveContainerId = normalizeProviderContainerId(
+      effectiveProvider,
+      parsed.data.containerId ?? existing.container_id
+    );
     const spec = PROVIDER_ID_PATTERNS[effectiveProvider];
     if (!spec.regex.test(effectiveContainerId)) {
       return NextResponse.json(
@@ -80,7 +86,7 @@ export async function PATCH(
     };
     if (parsed.data.name !== undefined) patch.name = parsed.data.name;
     if (parsed.data.provider !== undefined) patch.provider = parsed.data.provider;
-    if (parsed.data.containerId !== undefined) patch.container_id = parsed.data.containerId;
+    if (parsed.data.containerId !== undefined || parsed.data.provider !== undefined) patch.container_id = effectiveContainerId;
     if (parsed.data.enabled !== undefined) patch.enabled = parsed.data.enabled;
     if (parsed.data.scope !== undefined) patch.scope = parsed.data.scope;
     if (parsed.data.loadStrategy !== undefined) patch.load_strategy = parsed.data.loadStrategy;

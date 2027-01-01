@@ -42,8 +42,10 @@ export async function POST(request: NextRequest) {
     const operator = await requirePlatformRole('super_admin');
     const parsed = CreateTrackingTagSchema.safeParse(await request.json().catch(() => null));
     if (!parsed.success) {
+      const issues = parsed.error.flatten().fieldErrors;
+      const firstMsg = Object.values(issues).flat().find(Boolean);
       return NextResponse.json(
-        { error: 'Invalid tracking tag payload', issues: parsed.error.flatten().fieldErrors },
+        { error: firstMsg ?? 'Invalid tracking tag payload', issues },
         { status: 400 }
       );
     }
