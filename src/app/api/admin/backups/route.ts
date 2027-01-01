@@ -3,12 +3,15 @@ import { z } from 'zod';
 import { requirePlatformRole } from '@/lib/auth/platform';
 import { toErrorResponse } from '@/lib/auth/account';
 import { createServiceClient } from '@/lib/supabase/service';
-import { generateAndStoreBackup } from '@/lib/admin/backup-engine';
+import { ALL_BACKUP_SECTION_KEYS, generateAndStoreBackup, type BackupSectionKey } from '@/lib/admin/backup-engine';
+
+const SectionEnum = z.enum(ALL_BACKUP_SECTION_KEYS as [BackupSectionKey, ...BackupSectionKey[]]);
 
 const CreateBackupSchema = z
   .object({
     scope: z.enum(['tenant', 'platform']),
     tenantId: z.string().uuid().optional(),
+    selectedSections: z.array(SectionEnum).min(1).optional(),
   })
   .superRefine((v, ctx) => {
     if (v.scope === 'tenant' && !v.tenantId) {
@@ -67,6 +70,8 @@ export async function POST(request: NextRequest) {
       tenantId: parsed.data.scope === 'tenant' ? parsed.data.tenantId : null,
       backupKind: 'manual',
       actorUserId: operator.userId,
+      actorPlatformRole: 'super_admin',
+      selectedSections: parsed.data.selectedSections,
     });
 
     return NextResponse.json({ ok: true, data: result.record }, { status: 201 });

@@ -50,6 +50,7 @@ export function BackupsPanel() {
   const [schedules, setSchedules] = useState<ScheduleRow[]>([]);
   const [tenants, setTenants] = useState<TenantRow[]>([]);
   const [selectedTenantId, setSelectedTenantId] = useState('');
+  const [backupPreset, setBackupPreset] = useState<'full' | 'contacts' | 'staff_bookings' | 'contacts_and_staff' | 'commerce'>('full');
   const { busyKey, isBusy, feedback, setFeedback, clearFeedback, runAction } = useAdminAction();
 
   const [restoreTarget, setRestoreTarget] = useState<BackupRow | null>(null);
@@ -111,6 +112,14 @@ export function BackupsPanel() {
       setFeedback({ tone: 'err', text: 'Please choose a company first.' });
       return;
     }
+    const sectionMap: Record<typeof backupPreset, string[] | undefined> = {
+      full: undefined,
+      contacts: ['contacts_crm'],
+      staff_bookings: ['bookings_resources'],
+      contacts_and_staff: ['contacts_crm', 'bookings_resources'],
+      commerce: ['commerce_orders'],
+    };
+    const selectedSections = sectionMap[backupPreset];
     await runAction(
       `backup:${scope}`,
       scope === 'platform' ? 'Generating isolated platform-wide backup...' : 'Generating company backup...',
@@ -118,7 +127,10 @@ export function BackupsPanel() {
         const res = await fetch('/api/admin/backups', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(scope === 'platform' ? { scope: 'platform' } : { scope: 'tenant', tenantId: selectedTenantId }),
+          body: JSON.stringify({
+            ...(scope === 'platform' ? { scope: 'platform' } : { scope: 'tenant', tenantId: selectedTenantId }),
+            ...(selectedSections ? { selectedSections } : {}),
+          }),
         });
         const body = await readApiJson<{ error?: string; data?: { record_count?: number; size_bytes?: number } }>(
           res,
@@ -290,6 +302,28 @@ export function BackupsPanel() {
       </div>
 
       <AdminFeedbackBanner feedback={feedback} onDismiss={clearFeedback} />
+
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card p-3.5 text-xs">
+        <span className="font-semibold text-foreground">Backup Content Scope:</span>
+        {([
+          ['full', 'Full Backup (All Modules)'],
+          ['contacts', 'Contacts & CRM Only'],
+          ['staff_bookings', 'Staff & Bookings Only'],
+          ['contacts_and_staff', 'Contacts + Staff & Bookings'],
+          ['commerce', 'Catalogue & Orders Only'],
+        ] as const).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            onClick={() => setBackupPreset(key)}
+            className={`rounded-lg px-2.5 py-1.5 font-semibold transition ${
+              backupPreset === key ? 'bg-[#006B5C] text-white' : 'border border-border bg-background hover:bg-muted'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
 
       <div className="grid gap-4 md:grid-cols-2">
         <div className="rounded-xl border border-border bg-card p-5 space-y-3">

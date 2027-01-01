@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import QRCode from 'qrcode';
 import {
+  BarChart3,
   CalendarDays,
   CheckCircle2,
   Copy,
@@ -47,6 +48,7 @@ import {
   type BookingKind,
   type BookingPageConfig,
 } from '@/lib/booking/share';
+import { BookingsAnalyticsDashboard } from '@/components/bizvoxa/bookings-analytics-dashboard';
 import {
   AdminFeedbackBanner,
   AdminModal,
@@ -128,6 +130,7 @@ export function BookingsConsole() {
   const [qrSvgText, setQrSvgText] = useState<string>('');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [viewMode, setViewMode] = useState<'manage' | 'dashboard'>('manage');
   const [kindFilter, setKindFilter] = useState<'all' | BookingKind>('all');
 
   const { busyKey, isBusy, feedback, setFeedback, clearFeedback, runAction: baseRunAction } = useAdminAction();
@@ -690,6 +693,39 @@ export function BookingsConsole() {
       </div>
 
       <AdminFeedbackBanner feedback={feedback} onDismiss={clearFeedback} />
+
+      {/* Top-Level Mode Switch: Manage & Schedule vs Analytics Dashboard & Reports */}
+      <div className="flex flex-wrap gap-2" role="tablist" aria-label="Bookings views">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={viewMode === 'manage'}
+          onClick={() => setViewMode('manage')}
+          className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
+            viewMode === 'manage' ? 'bg-[#006B5C] text-white' : 'border border-border bg-card text-foreground hover:bg-muted'
+          }`}
+        >
+          <CalendarDays className="h-3.5 w-3.5" aria-hidden="true" />
+          Manage &amp; Schedule ({bookings.length})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={viewMode === 'dashboard'}
+          onClick={() => setViewMode('dashboard')}
+          className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
+            viewMode === 'dashboard' ? 'bg-[#006B5C] text-white' : 'border border-border bg-card text-foreground hover:bg-muted'
+          }`}
+        >
+          <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />
+          Dashboard &amp; Reports
+        </button>
+      </div>
+
+      {viewMode === 'dashboard' ? (
+        <BookingsAnalyticsDashboard />
+      ) : (
+        <>
 
       {/* Shareable Booking Link, Live QR Code & WhatsApp Integration Card */}
       <section className="rounded-2xl border border-[#006B5C]/25 bg-card p-5 shadow-sm">
@@ -1448,6 +1484,8 @@ export function BookingsConsole() {
           )}
         </div>
       </section>
+        </>
+      )}
 
       {/* Responsive Booking Page Settings Modal */}
       <AdminModal

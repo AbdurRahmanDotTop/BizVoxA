@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
+  BarChart3,
   Copy,
   ExternalLink,
   FileDown,
@@ -21,6 +22,7 @@ import {
 } from 'lucide-react';
 import { StatusBadge } from '@/components/bizvoxa/status-badge';
 import { ShareQrCard } from '@/components/bizvoxa/share-qr-card';
+import { CommerceAnalyticsDashboard } from '@/components/bizvoxa/commerce-analytics-dashboard';
 import { useGlobalConfig } from '@/components/bizvoxa/global-config-provider';
 import {
   AdminFeedbackBanner,
@@ -166,9 +168,10 @@ export function CommerceConsole() {
   const activeCurrency = selectedCurrency || defaultCurrency || 'INR';
 
   const rawTab = searchParams.get('tab') ?? 'products';
-  const tab: 'products' | 'orders' = rawTab === 'orders' ? 'orders' : 'products';
+  const tab: 'products' | 'orders' | 'dashboard' =
+    rawTab === 'orders' ? 'orders' : rawTab === 'dashboard' ? 'dashboard' : 'products';
   const setTab = useCallback(
-    (next: 'products' | 'orders') => {
+    (next: 'products' | 'orders' | 'dashboard') => {
       const p = new URLSearchParams(searchParams.toString());
       p.set('tab', next);
       router.replace(`/commerce?${p.toString()}`, { scroll: false });
@@ -742,9 +745,22 @@ export function CommerceConsole() {
             <ShoppingBag className="h-3.5 w-3.5" aria-hidden="true" />
             Orders &amp; Tracking ({orders.length})
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'dashboard'}
+            onClick={() => setTab('dashboard')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition ${
+              tab === 'dashboard' ? 'bg-[#006B5C] text-white' : 'border border-border bg-card text-foreground hover:bg-muted'
+            }`}
+          >
+            <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />
+            Dashboard &amp; Reports
+          </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        {tab !== 'dashboard' && (
+          <div className="flex flex-wrap items-center gap-2">
           <div className="relative">
             <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
             <input
@@ -788,7 +804,11 @@ export function CommerceConsole() {
             </button>
           )}
         </div>
+        )}
       </div>
+
+      {/* DASHBOARD & REPORTS TAB */}
+      {tab === 'dashboard' && <CommerceAnalyticsDashboard />}
 
       {/* PRODUCTS & SERVICES TAB */}
       {tab === 'products' && (

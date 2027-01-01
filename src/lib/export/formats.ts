@@ -355,16 +355,20 @@ export async function buildBrandedPdfReceipt(input: ReceiptPdfInput): Promise<Ui
   return doc.save();
 }
 
-/** Generates a landscape A4 branded PDF Contacts Export Report via `pdf-lib`. */
-export async function buildContactsPdfReport(params: {
+/** Generic landscape A4 branded PDF table report via `pdf-lib` (reused across Contacts, Staff, Bookings & Commerce). */
+export async function buildTablePdfReport(params: {
+  title: string;
   companyName: string;
-  filterSummary: string;
+  rowCountLabel?: string;
+  filterSummary?: string;
+  summaryLine?: string;
   generatedAtLabel: string;
   headers: readonly string[];
   rows: readonly (readonly unknown[])[];
+  emptyText?: string;
 }): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
-  doc.setTitle(`BizVoxa Contacts Export — ${params.companyName}`);
+  doc.setTitle(toPdfSafeText(`${params.title} — ${params.companyName}`));
   doc.setAuthor('BizVoxa');
 
   const font = await doc.embedFont(StandardFonts.Helvetica);
@@ -383,6 +387,7 @@ export async function buildContactsPdfReport(params: {
   const muted = rgb(0.4, 0.44, 0.52);
   const border = rgb(0.894, 0.914, 0.941);
   const stripe = rgb(0.969, 0.976, 0.988);
+  const softBg = rgb(0.902, 0.957, 0.933);
 
   const fitText = (text: string, maxW: number, f: typeof font, size: number) => {
     const safe = toPdfSafeText(text, '');
@@ -398,12 +403,13 @@ export async function buildContactsPdfReport(params: {
   let pageNum = 1;
   let y = 0;
 
-  const drawHeader = () => {
+  const drawHeader = (isFirstPage: boolean) => {
     page.drawRectangle({ x: 0, y: pageHeight - 62, width: pageWidth, height: 62, color: ink });
     page.drawRectangle({ x: 0, y: pageHeight - 65, width: pageWidth, height: 3, color: teal });
-    page.drawText('BizVoxa Contacts Export', { x: marginX, y: pageHeight - 30, size: 15, font: fontBold, color: rgb(1, 1, 1) });
+    page.drawText(toPdfSafeText(params.title).slice(0, 68), { x: marginX, y: pageHeight - 30, size: 15, font: fontBold, color: rgb(1, 1, 1) });
+    const countLabel = params.rowCountLabel ?? `${params.rows.length} rows`;
     page.drawText(
-      toPdfSafeText(`${params.companyName}  |  ${params.rows.length} contacts  |  ${params.generatedAtLabel}`).slice(0, 120),
+      toPdfSafeText(`${params.companyName}  |  ${countLabel}  |  ${params.generatedAtLabel}`).slice(0, 120),
       { x: marginX, y: pageHeight - 48, size: 8.5, font, color: rgb(0.75, 0.82, 0.9) }
     );
     if (params.filterSummary) {
@@ -413,12 +419,24 @@ export async function buildContactsPdfReport(params: {
     }
 
     y = pageHeight - 84;
+    if (isFirstPage && params.summaryLine) {
+      page.drawRectangle({ x: marginX, y: y - 8, width: usableWidth, height: 22, color: softBg });
+      page.drawText(fitText(params.summaryLine, usableWidth - 16, fontBold, 8), {
+        x: marginX + 8,
+        y,
+        size: 8,
+        font: fontBold,
+        color: teal,
+      });
+      y -= 30;
+    }
+
     page.drawRectangle({ x: marginX, y: y - 4, width: usableWidth, height: 22, color: teal });
     params.headers.forEach((h, i) => {
-      page.drawText(fitText(h, colWidth - 8, fontBold, 8), {
+      page.drawText(fitText(h, colWidth - 8, fontBold, 7.8), {
         x: marginX + i * colWidth + 4,
         y: y + 3,
-        size: 8,
+        size: 7.8,
         font: fontBold,
         color: rgb(1, 1, 1),
       });
@@ -432,25 +450,31 @@ export async function buildContactsPdfReport(params: {
     page.drawText(`Page ${pageNum}`, { x: pageWidth - marginX - 36, y: 15, size: 7.5, font, color: muted });
   };
 
-  drawHeader();
+  drawHeader(true);
   if (params.rows.length === 0) {
-    page.drawText('No matching contacts found for the selected filters.', { x: marginX + 6, y: y - 8, size: 9, font, color: muted });
+    page.drawText(toPdfSafeText(params.emptyText ?? 'No matching records found for the selected filters.'), {
+      x: marginX + 6,
+      y: y - 8,
+      size: 9,
+      font,
+      color: muted,
+    });
   } else {
     params.rows.forEach((row, rIdx) => {
       if (y < 48) {
         drawFooter();
         page = doc.addPage([pageWidth, pageHeight]);
         pageNum += 1;
-        drawHeader();
+        drawHeader(false);
       }
       if (rIdx % 2 === 1) {
         page.drawRectangle({ x: marginX, y: y - 4, width: usableWidth, height: rowHeight, color: stripe });
       }
       row.forEach((cell, cIdx) => {
-        page.drawText(fitText(cell === null || cell === undefined ? '' : String(cell), colWidth - 8, font, 7.5), {
+        page.drawText(fitText(cell === null || cell === undefined ? '' : String(cell), colWidth - 8, font, 7.3), {
           x: marginX + cIdx * colWidth + 4,
           y: y + 2,
-          size: 7.5,
+          size: 7.3,
           font,
           color: ink,
         });
@@ -462,4 +486,24 @@ export async function buildContactsPdfReport(params: {
   drawFooter();
 
   return doc.save();
+}
+
+/** Generates a landscape A4 branded PDF Contacts Export Report via `buildTablePdfReport`. */
+export async function buildContactsPdfReport(params: {
+  companyName: string;
+  filterSummary: string;
+  generatedAtLabel: string;
+  headers: readonly string[];
+  rows: readonly (readonly unknown[])[];
+}): Promise<Uint8Array> {
+  return buildTablePdfReport({
+    title: 'BizVoxa Contacts Export',
+    companyName: params.companyName,
+    rowCountLabel: `${params.rows.length} contacts`,
+    filterSummary: params.filterSummary,
+    generatedAtLabel: params.generatedAtLabel,
+    headers: params.headers,
+    rows: params.rows,
+    emptyText: 'No matching contacts found for the selected filters.',
+  });
 }

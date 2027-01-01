@@ -582,27 +582,34 @@ export async function generateAndStoreBackup(params: {
         },
       };
     } else {
+      const activeKeys = resolveSectionFilters(params.selectedSections).activeKeys;
       const { data: allTenants } = await params.admin.from('tenants').select('*').order('created_at', { ascending: true });
       const tenantsById: Record<string, TenantBackupSlice> = {};
       const includedSet = new Set<string>();
+      const sectionTotals: Record<string, number> = {};
       let totalRecords = 0;
       let totalMedia = 0;
 
       for (const t of (allTenants ?? []) as Array<Record<string, unknown>>) {
-        const collected = await collectTenantSlice(params.admin, t);
+        const collected = await collectTenantSlice(params.admin, t, activeKeys);
         tenantsById[String(t.id)] = collected.slice;
         totalRecords += collected.recordCount;
         totalMedia += collected.slice.mediaManifest.length;
         for (const tbl of collected.includedTables) includedSet.add(tbl);
+        for (const [sk, cnt] of Object.entries(collected.sectionCounts)) {
+          sectionTotals[sk] = (sectionTotals[sk] ?? 0) + cnt;
+        }
       }
 
       const platformData: Record<string, Array<Record<string, unknown>>> = {};
-      for (const tbl of PLATFORM_TABLES) {
-        const { data, error } = await params.admin.from(tbl).select('*');
-        if (!error && data) {
-          platformData[tbl] = data as Array<Record<string, unknown>>;
-          includedSet.add(tbl);
-          totalRecords += data.length;
+      if (!isPartial) {
+        for (const tbl of PLATFORM_TABLES) {
+          const { data, error } = await params.admin.from(tbl).select('*');
+          if (!error && data) {
+            platformData[tbl] = data as Array<Record<string, unknown>>;
+            includedSet.add(tbl);
+            totalRecords += data.length;
+          }
         }
       }
 
@@ -614,12 +621,14 @@ export async function generateAndStoreBackup(params: {
         excludeSecrets: true,
         tenantId: null,
         tenantSlug: null,
+        selectedSections: activeKeys,
         platformData,
         tenantsById,
         stats: {
           recordCount: totalRecords,
           mediaManifestCount: totalMedia,
           includedTables: Array.from(includedSet),
+          sectionCounts: sectionTotals,
         },
       };
     }
