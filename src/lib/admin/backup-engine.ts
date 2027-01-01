@@ -205,6 +205,8 @@ export const TENANT_BACKUP_SPECS: ReadonlyArray<{ table: string; columns: string
     columns: 'id,tenant_id,channel,status,created_at',
   },
   { table: 'call_logs', columns: '*' },
+  { table: 'contact_forms', columns: '*' },
+  { table: 'contact_form_submissions', columns: '*' },
   { table: 'platform_invoices', columns: '*' },
   { table: 'platform_payments', columns: '*' },
 ];

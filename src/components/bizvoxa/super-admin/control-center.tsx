@@ -15,6 +15,7 @@ import {
   Mail,
   Menu,
   Plug,
+  QrCode,
   RefreshCw,
   ScrollText,
   Settings,
@@ -33,6 +34,7 @@ import { BrandingCurrenciesPanel } from './branding-currencies-panel';
 import { EntitlementsPanel } from './entitlements-panel';
 import { EmailTemplatesPanel } from './email-templates-panel';
 import { AuditLogsPanel, IntegrationsPanel, SupportInquiriesPanel } from './ops-integrations-audit-panels';
+import { ContactFormsAdminPanel } from './contact-forms-admin-panel';
 import { BackupsPanel } from './backups-panel';
 import { AdminFeedbackBanner, readApiJson, useAdminAction } from './admin-ui';
 import { formatBytes, formatDateTime } from './types';
@@ -48,6 +50,7 @@ type TabKey =
   | 'flags'
   | 'settings'
   | 'integrations'
+  | 'contact-forms'
   | 'support'
   | 'backups'
   | 'emails'
@@ -85,6 +88,7 @@ const NAV_ITEMS: ReadonlyArray<{ key: TabKey; label: string; icon: typeof Layout
   { key: 'flags', label: 'Modules, Flags & CMS', icon: Flag },
   { key: 'settings', label: 'Platform Settings', icon: Settings },
   { key: 'integrations', label: 'Integrations', icon: Plug },
+  { key: 'contact-forms', label: 'Contact Forms & CRM', icon: QrCode },
   { key: 'support', label: 'Support & Inquiries', icon: LifeBuoy },
   { key: 'backups', label: 'Backups & Recovery', icon: DatabaseBackup },
   { key: 'emails', label: 'Email Templates', icon: Mail },
@@ -306,6 +310,7 @@ export function SuperAdminControlCenter({ operatorEmail }: { operatorEmail?: str
           {tab === 'flags' && <FlagsCmsPanel />}
           {tab === 'settings' && <SettingsPanel />}
           {tab === 'integrations' && <IntegrationsPanel />}
+          {tab === 'contact-forms' && <ContactFormsAdminPanel />}
           {tab === 'support' && <SupportInquiriesPanel />}
           {tab === 'backups' && <BackupsPanel />}
           {tab === 'emails' && <EmailTemplatesPanel />}

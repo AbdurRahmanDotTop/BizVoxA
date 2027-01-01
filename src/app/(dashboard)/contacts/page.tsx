@@ -51,9 +51,11 @@ import {
   ChevronRight,
   SlidersHorizontal,
   Filter,
+  QrCode,
   X,
 } from 'lucide-react';
 import { ContactForm } from '@/components/contacts/contact-form';
+import { ContactFormsManagerModal } from '@/components/contacts/contact-forms-manager';
 import { ContactDetailView } from '@/components/contacts/contact-detail-view';
 import { ImportModal } from '@/components/contacts/import-modal';
 import { CustomFieldsManager } from '@/components/contacts/custom-fields-manager';
@@ -99,6 +101,7 @@ export default function ContactsPage() {
   const [detailContactId, setDetailContactId] = useState<string | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [customFieldsOpen, setCustomFieldsOpen] = useState(false);
+  const [formsManagerOpen, setFormsManagerOpen] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<Contact | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -416,6 +419,14 @@ export default function ContactsPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="outline"
+            onClick={() => setFormsManagerOpen(true)}
+            className="border-[#006B5C]/40 bg-[#E6F4EE]/50 text-[#00473D] hover:bg-[#E6F4EE]"
+          >
+            <QrCode className="size-4" />
+            Share Form &amp; QR
+          </Button>
           {canEditSettings && (
             <Button
               variant="outline"
@@ -945,6 +956,14 @@ export default function ContactsPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      <ContactFormsManagerModal
+        open={formsManagerOpen}
+        onClose={() => setFormsManagerOpen(false)}
+        onContactsChanged={() => {
+          void fetchTags();
+          void fetchContacts();
+        }}
+      />
     </div>
   );
 }
