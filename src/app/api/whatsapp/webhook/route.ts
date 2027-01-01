@@ -354,6 +354,43 @@ async function processWebhook(
         continue
       }
 
+      // Meta volume-based pricing tier notifications (`account_update`).
+      if (change.field === 'account_update') {
+        const rawVal = (change.value ?? {}) as {
+          event?: string
+          volume_tier_info?: Record<string, unknown>
+        }
+        if (rawVal.event === 'VOLUME_BASED_PRICING_TIER_UPDATE' && entry.id) {
+          try {
+            const db = supabaseAdmin()
+            const { data: cfg } = await db
+              .from('whatsapp_config')
+              .select('id, account_id, access_token, app_secret_binding')
+              .eq('waba_id', entry.id)
+              .limit(1)
+              .maybeSingle()
+            if (cfg && (await isSignedByAccountApp(db, cfg, signer))) {
+              await db.from('audit_logs').insert({
+                tenant_id: null,
+                actor_user_id: null,
+                actor_platform_role: 'meta_webhook',
+                action: 'whatsapp.volume_tier_updated',
+                target_type: 'whatsapp_account',
+                target_id: entry.id,
+                metadata: {
+                  account_id: cfg.account_id,
+                  waba_id: entry.id,
+                  volume_tier_info: rawVal.volume_tier_info ?? {},
+                },
+              })
+            }
+          } catch (tierErr) {
+            console.warn('[webhook] volume tier update log failed:', tierErr instanceof Error ? tierErr.message : 'unknown')
+          }
+        }
+        continue
+      }
+
       const value = change.value
 
       // Handle status updates

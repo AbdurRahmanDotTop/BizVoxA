@@ -7,6 +7,7 @@ import { CurrencySelector } from '@/components/bizvoxa/currency-selector';
 import { fromMinorUnits, toMinorUnits } from '@/lib/currency/global';
 import { AdminFeedbackBanner, AdminModal, ConfirmActionBar, readApiJson, useAdminAction } from './admin-ui';
 import { PricingPageCmsManager } from './pricing-page-cms-manager';
+import { MetaWhatsAppPricingPanel } from './meta-whatsapp-pricing-panel';
 import { StatusPill, type TenantRow } from './types';
 
 interface PlanPriceRow {
@@ -594,6 +595,8 @@ export function PlansPanel() {
           </tbody>
         </table>
       </div>
+
+      <MetaWhatsAppPricingPanel />
 
       <PricingPageCmsManager plans={plans} />
     </div>

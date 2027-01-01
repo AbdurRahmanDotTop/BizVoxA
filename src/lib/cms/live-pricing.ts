@@ -35,6 +35,15 @@ import {
   type GlobalCurrency,
   type GlobalPricingRules,
 } from '@/lib/currency/global';
+import {
+  buildMetaWhatsAppPricingFaqs,
+  META_OFFICIAL_PRICING_DOC_URL,
+  META_SUPPORTED_CURRENCIES,
+} from '@/lib/whatsapp/meta-pricing-catalog';
+import {
+  getPublicMetaWhatsAppPricing,
+  type PublicMetaPricingPayload,
+} from '@/lib/whatsapp/meta-pricing-sync';
 
 export interface LivePlanPriceEntry {
   currencyCode: string;
@@ -74,6 +83,8 @@ export interface LivePublicPricingResult {
   services: ReturnType<typeof getPublicPricingPayload>['services'];
   faqs: ReturnType<typeof getPublicPricingPayload>['faqs'];
   pricingFaqs: ReturnType<typeof getPublicPricingPayload>['faqs'];
+  metaWhatsAppFaqs: ReturnType<typeof getPublicPricingPayload>['faqs'];
+  metaWhatsAppPricing: PublicMetaPricingPayload;
   currencies: GlobalCurrency[];
   defaultCurrency: string;
   selectedCurrency: string;
@@ -103,6 +114,28 @@ function fallbackFeaturesFromQuotas(code: string, quotas: readonly string[]): Pr
 export async function getLivePublicPricingPayload(requestedCurrency?: string): Promise<LivePublicPricingResult> {
   const base = getPublicPricingPayload();
   const fallbackSelected = resolveActiveCurrency(requestedCurrency, FALLBACK_CURRENCIES, 'INR');
+  const fallbackMetaFaqs = buildMetaWhatsAppPricingFaqs({
+    effectiveDate: null,
+    lastVerifiedAt: null,
+    verificationStatus: 'awaiting_first_sync',
+    currenciesCount: META_SUPPORTED_CURRENCIES.length,
+    marketsCount: 47,
+  }).map((f) => ({ id: f.id, question: f.question, answer: f.answer }));
+  const emptyMetaPricing: PublicMetaPricingPayload = {
+    sourceUrl: META_OFFICIAL_PRICING_DOC_URL,
+    pricingAnalyticsUrl: 'https://developers.facebook.com/docs/graph-api/reference/whats-app-business-account/pricing_analytics/',
+    officialFaqUrl: 'https://whatsappbusiness.com/resources/faq/',
+    verificationStatus: 'awaiting_first_sync',
+    lastVerifiedAt: null,
+    lastCheckedAt: null,
+    latestEffectiveDate: null,
+    nextScheduledAt: null,
+    activeVersionTag: null,
+    currencies: [...META_SUPPORTED_CURRENCIES],
+    markets: [{ market: 'India', callingCodes: ['+91'] }],
+    rates: [],
+    policyMarkers: {},
+  };
 
   if (!hasLiveSupabase()) {
     const defaultPricingFaqs = base.faqs.filter((f) =>
@@ -111,6 +144,8 @@ export async function getLivePublicPricingPayload(requestedCurrency?: string): P
     return {
       ...base,
       pricingFaqs: defaultPricingFaqs,
+      metaWhatsAppFaqs: fallbackMetaFaqs,
+      metaWhatsAppPricing: emptyMetaPricing,
       pageContent: DEFAULT_PRICING_PAGE_CONTENT,
       plans: base.plans.map((p, i) => ({
         ...p,
@@ -140,7 +175,7 @@ export async function getLivePublicPricingPayload(requestedCurrency?: string): P
 
   try {
     const admin = createServiceClient();
-    const [curConfig, plansRes, pricesRes, planFeatRes, flagsRes, cmsRes] = await Promise.all([
+    const [curConfig, plansRes, pricesRes, planFeatRes, flagsRes, cmsRes, metaWhatsAppPricing] = await Promise.all([
       getGlobalCurrencyConfig(),
       admin
         .from('plans')
@@ -171,6 +206,13 @@ export async function getLivePublicPricingPayload(requestedCurrency?: string): P
           return { data: [] as Array<{ namespace: string; entry_key: string; payload: unknown; is_published: boolean }> };
         }
       })(),
+      getPublicMetaWhatsAppPricing(
+        META_SUPPORTED_CURRENCIES.includes(
+          fallbackSelected as (typeof META_SUPPORTED_CURRENCIES)[number]
+        )
+          ? fallbackSelected
+          : 'INR'
+      ),
     ]);
 
     const activeCurrencies = curConfig.activeCurrencies;
@@ -219,6 +261,8 @@ export async function getLivePublicPricingPayload(requestedCurrency?: string): P
       return {
         ...base,
         pricingFaqs: defaultPricingFaqs,
+        metaWhatsAppFaqs: fallbackMetaFaqs,
+        metaWhatsAppPricing,
         pageContent,
         plans: base.plans.map((p, i) => ({
           ...p,
@@ -411,9 +455,12 @@ export async function getLivePublicPricingPayload(requestedCurrency?: string): P
         .map((f) => ({ id: f.id, question: f.question, answer: f.answer })),
     ];
 
+    const cmsGeneralPricingFaqs = cmsFaqs.filter((f) => !f.id.startsWith('meta-wa-'));
+    const cmsMetaWaFaqs = cmsFaqs.filter((f) => f.id.startsWith('meta-wa-'));
+
     const pricingFaqs =
-      cmsFaqs.length > 0
-        ? cmsFaqs.sort((a, b) => a.sortOrder - b.sortOrder).map((f) => ({
+      cmsGeneralPricingFaqs.length > 0
+        ? cmsGeneralPricingFaqs.sort((a, b) => a.sortOrder - b.sortOrder).map((f) => ({
             id: f.id,
             question: f.question,
             answer: f.answer,
@@ -421,6 +468,15 @@ export async function getLivePublicPricingPayload(requestedCurrency?: string): P
         : base.faqs.filter((f) =>
             ['meta-charges', 'byok-ai', 'payment-settlement', 'pricing-pending', 'free-tier-honesty'].includes(f.id)
           );
+
+    const metaWhatsAppFaqs =
+      cmsMetaWaFaqs.length > 0
+        ? cmsMetaWaFaqs.sort((a, b) => a.sortOrder - b.sortOrder).map((f) => ({
+            id: f.id,
+            question: f.question,
+            answer: f.answer,
+          }))
+        : fallbackMetaFaqs;
 
     return {
       ...base,
@@ -430,6 +486,8 @@ export async function getLivePublicPricingPayload(requestedCurrency?: string): P
       passThroughDisclosures,
       faqs: mergedAllFaqs,
       pricingFaqs,
+      metaWhatsAppFaqs,
+      metaWhatsAppPricing,
       currencies: activeCurrencies,
       defaultCurrency,
       selectedCurrency,
@@ -444,6 +502,8 @@ export async function getLivePublicPricingPayload(requestedCurrency?: string): P
     return {
       ...base,
       pricingFaqs: defaultPricingFaqs,
+      metaWhatsAppFaqs: fallbackMetaFaqs,
+      metaWhatsAppPricing: emptyMetaPricing,
       pageContent: DEFAULT_PRICING_PAGE_CONTENT,
       plans: base.plans.map((p, i) => ({
         ...p,

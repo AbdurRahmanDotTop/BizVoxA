@@ -1,11 +1,14 @@
-import { bindings, defineConfig, defineWorker } from "cf/config";
+import { bindings, defineConfig, defineWorker, triggers } from "cf/config";
 
 export default defineConfig({
   worker: defineWorker({
     name: "bizvoxa",
-    entrypoint: "vinext/server/fetch-handler",
+    entrypoint: "./worker.ts",
     compatibilityDate: "2026-12-31",
     domains: ["bizvoxa.top"],
+    triggers: [
+      triggers.scheduled({ schedule: "0 3 * * *" }),
+    ],
     observability: {
       enabled: true,
       logs: {
