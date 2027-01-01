@@ -16,7 +16,7 @@ export default function BookDemoPage() {
         Book a BizVoxa demo
       </h1>
       <p className="mt-3 max-w-2xl text-sm leading-6 text-[#475467]">
-        Choose a preferred date, time slot, and timezone below. Once the live booking engine is attached to production, this page switches directly to real-time slot holds.
+        Choose an available date and real-time meeting slot below. Unavailable dates, holidays, past slots, and already-booked times are disabled automatically.
       </p>
       <div className="mt-8">
         <BookDemoForm />
