@@ -5,7 +5,7 @@ import { toErrorResponse } from '@/lib/auth/account';
 import { createServiceClient } from '@/lib/supabase/service';
 import { buildTablePdfReport, buildUtf8CsvBytes, buildXlsxWorkbook } from '@/lib/export/formats';
 
-const HEADERS = ['Company', 'Staff Name', 'Role / Title', 'Phone', 'Email', 'Status', 'Total Bookings', 'Completed Bookings'] as const;
+const HEADERS = ['Company', 'Company Slug', 'Staff Name', 'Role / Title', 'Phone', 'Email', 'Status', 'Total Bookings', 'Completed Bookings'] as const;
 
 export async function GET(request: NextRequest) {
   try {
@@ -15,6 +15,7 @@ export async function GET(request: NextRequest) {
     const format = (sp.get('format') ?? 'xlsx').toLowerCase();
     const search = (sp.get('search') ?? '').trim().toLowerCase();
     const statusFilter = (sp.get('status') ?? 'all').trim().toLowerCase();
+    const sort = (sp.get('sort') ?? 'name_asc').trim().toLowerCase();
     const idsRaw = (sp.get('ids') ?? '').trim();
     const selectedIds = idsRaw
       ? new Set(idsRaw.split(',').map((s) => s.trim()).filter((s) => z.string().uuid().safeParse(s).success))
@@ -23,7 +24,7 @@ export async function GET(request: NextRequest) {
     const admin = createServiceClient();
     let staffQ = admin
       .from('staff_members')
-      .select('id, tenant_id, display_name, role_title, email, phone_e164, is_active, tenants(name)')
+      .select('id, tenant_id, display_name, role_title, email, phone_e164, is_active, tenants(name, slug)')
       .order('display_name', { ascending: true })
       .limit(5000);
     if (tenantId && tenantId !== 'all' && z.string().uuid().safeParse(tenantId).success) {
@@ -58,12 +59,22 @@ export async function GET(request: NextRequest) {
       return true;
     });
 
+    const getTen = (s: { tenants?: unknown }) => {
+      const t = s.tenants as { name?: string; slug?: string } | Array<{ name?: string; slug?: string }> | null | undefined;
+      return Array.isArray(t) ? t[0] : t;
+    };
+
+    if (sort === 'company' || sort === 'company_asc') filtered.sort((a, b) => (getTen(a)?.name ?? '').localeCompare(getTen(b)?.name ?? '') || a.display_name.localeCompare(b.display_name));
+    else if (sort === 'company_desc') filtered.sort((a, b) => (getTen(b)?.name ?? '').localeCompare(getTen(a)?.name ?? '') || a.display_name.localeCompare(b.display_name));
+    else if (sort === 'name_desc') filtered.sort((a, b) => b.display_name.localeCompare(a.display_name));
+    else if (sort === 'bookings') filtered.sort((a, b) => (bkStats.get(b.id)?.total ?? 0) - (bkStats.get(a.id)?.total ?? 0));
+
     const rows = filtered.map((s) => {
-      const ten = (s as { tenants?: { name?: string } | Array<{ name?: string }> | null }).tenants;
-      const tName = (Array.isArray(ten) ? ten[0]?.name : ten?.name) ?? 'Unknown';
+      const tObj = getTen(s);
       const bs = bkStats.get(s.id) ?? { total: 0, completed: 0 };
       return [
-        tName,
+        tObj?.name ?? 'Unknown',
+        tObj?.slug ?? '',
         s.display_name,
         s.role_title ?? '',
         s.phone_e164 ?? '',

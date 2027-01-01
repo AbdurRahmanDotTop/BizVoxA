@@ -6,7 +6,7 @@ import { createServiceClient } from '@/lib/supabase/service';
 import { resolveTenantAccountOwner } from '@/lib/contacts/public-forms-server';
 import { buildTablePdfReport, buildUtf8CsvBytes, buildXlsxWorkbook } from '@/lib/export/formats';
 
-const HEADERS = ['Company', 'Name', 'Phone', 'Email', 'Business', 'Opt-In', 'Tags', 'Created (IST)'] as const;
+const HEADERS = ['Company', 'Company Slug', 'Name', 'Phone', 'Email', 'Business', 'Opt-In', 'Tags', 'Created (IST)'] as const;
 
 export async function GET(request: NextRequest) {
   try {
@@ -16,6 +16,8 @@ export async function GET(request: NextRequest) {
     const format = (sp.get('format') ?? 'xlsx').toLowerCase();
     const search = (sp.get('search') ?? '').trim().toLowerCase();
     const optInFilter = (sp.get('optInStatus') ?? '').trim().toLowerCase();
+    const tagFilter = (sp.get('tag') ?? '').trim().toLowerCase();
+    const sort = (sp.get('sort') ?? 'newest').trim().toLowerCase();
     const idsRaw = (sp.get('ids') ?? '').trim();
     const selectedIds = idsRaw
       ? new Set(idsRaw.split(',').map((s) => s.trim()).filter((s) => z.string().uuid().safeParse(s).success))
@@ -29,16 +31,16 @@ export async function GET(request: NextRequest) {
         ? tenants.filter((t) => t.id === tenantId)
         : tenants;
 
-    const accountMap = new Map<string, string>();
+    const accountMap = new Map<string, { name: string; slug: string }>();
     const accountIds: string[] = [];
     for (const t of targetTenants) {
       if (t.legacy_account_id) {
-        accountMap.set(t.legacy_account_id, t.name);
+        accountMap.set(t.legacy_account_id, { name: t.name, slug: t.slug });
         accountIds.push(t.legacy_account_id);
       } else {
         const meta = await resolveTenantAccountOwner(admin, t.id);
         if (meta?.accountId) {
-          accountMap.set(meta.accountId, t.name);
+          accountMap.set(meta.accountId, { name: t.name, slug: t.slug });
           accountIds.push(meta.accountId);
         }
       }
@@ -76,26 +78,38 @@ export async function GET(request: NextRequest) {
     const filtered = (contactsRaw ?? []).filter((c) => {
       if (selectedIds && !selectedIds.has(c.id)) return false;
       if (optInFilter && optInFilter !== 'all' && (c.opt_in_status ?? 'unknown').toLowerCase() !== optInFilter) return false;
+      const tTags = contactTagNames.get(c.id) ?? [];
+      if (tagFilter && !tTags.some((tg) => tg.toLowerCase().includes(tagFilter))) return false;
       if (search) {
-        const tName = accountMap.get(c.account_id) ?? '';
-        const tags = (contactTagNames.get(c.id) ?? []).join(' ');
-        if (![c.name, c.phone, c.email, c.company, tName, tags].filter(Boolean).some((v) => String(v).toLowerCase().includes(search))) {
+        const tMeta = accountMap.get(c.account_id);
+        const tags = tTags.join(' ');
+        if (![c.name, c.phone, c.email, c.company, tMeta?.name, tMeta?.slug, tags].filter(Boolean).some((v) => String(v).toLowerCase().includes(search))) {
           return false;
         }
       }
       return true;
     });
 
-    const rows = filtered.map((c) => [
-      accountMap.get(c.account_id) ?? 'Unknown',
-      c.name ?? '',
-      c.phone ?? '',
-      c.email ?? '',
-      c.company ?? '',
-      c.opt_in_status ?? 'unknown',
-      (contactTagNames.get(c.id) ?? []).join(', '),
-      new Date(c.created_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' }),
-    ]);
+    if (sort === 'name' || sort === 'name_asc') filtered.sort((a, b) => (a.name ?? '').localeCompare(b.name ?? ''));
+    else if (sort === 'name_desc') filtered.sort((a, b) => (b.name ?? '').localeCompare(a.name ?? ''));
+    else if (sort === 'company' || sort === 'company_asc') filtered.sort((a, b) => (accountMap.get(a.account_id)?.name ?? '').localeCompare(accountMap.get(b.account_id)?.name ?? ''));
+    else if (sort === 'company_desc') filtered.sort((a, b) => (accountMap.get(b.account_id)?.name ?? '').localeCompare(accountMap.get(a.account_id)?.name ?? ''));
+    else if (sort === 'oldest') filtered.sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+
+    const rows = filtered.map((c) => {
+      const tMeta = accountMap.get(c.account_id);
+      return [
+        tMeta?.name ?? 'Unknown',
+        tMeta?.slug ?? '',
+        c.name ?? '',
+        c.phone ?? '',
+        c.email ?? '',
+        c.company ?? '',
+        c.opt_in_status ?? 'unknown',
+        (contactTagNames.get(c.id) ?? []).join(', '),
+        new Date(c.created_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' }),
+      ];
+    });
 
     const companyLabel = tenantId === 'all' ? 'All Companies (Platform-Wide)' : (targetTenants[0]?.name ?? 'Company');
     const dateTag = new Date().toISOString().slice(0, 10);

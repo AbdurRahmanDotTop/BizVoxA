@@ -346,7 +346,17 @@ export function BackupsPanel() {
               className="inline-flex items-center gap-1.5 rounded-md bg-[#006B5C] px-4 py-2 text-sm font-semibold text-white hover:opacity-95 disabled:opacity-50"
             >
               {busyKey === 'backup:tenant' && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
-              {busyKey === 'backup:tenant' ? 'Generating...' : 'Generate Company Backup'}
+              {busyKey === 'backup:tenant'
+                ? 'Generating...'
+                : backupPreset === 'full'
+                  ? 'Generate Company Full Backup'
+                  : backupPreset === 'contacts'
+                    ? 'Generate Company Contacts Backup'
+                    : backupPreset === 'staff_bookings'
+                      ? 'Generate Company Staff Backup'
+                      : backupPreset === 'contacts_and_staff'
+                        ? 'Generate Company CRM+Staff Backup'
+                        : 'Generate Company Commerce Backup'}
             </button>
           </div>
         </div>
@@ -354,7 +364,8 @@ export function BackupsPanel() {
         <div className="rounded-xl border border-border bg-card p-5 space-y-3">
           <h3 className="text-sm font-bold">2. Combined Platform-Wide Backup</h3>
           <p className="text-xs text-muted-foreground">
-            Creates one sealed archive partitioning <strong>every company inside its own keyed slot</strong> plus plans, flags, CMS, settings, GTM tags &amp; audit metadata.
+            Creates one sealed archive partitioning <strong>every company inside its own keyed slot</strong>
+            {backupPreset === 'full' ? ' plus plans, flags, CMS, settings, GTM tags & audit metadata.' : ' (selected section scope only — platform tables skipped for compact archive).'}
           </p>
           <button
             type="button"
@@ -363,7 +374,17 @@ export function BackupsPanel() {
             className="inline-flex items-center gap-1.5 rounded-md bg-[#101828] px-4 py-2 text-sm font-semibold text-white hover:bg-[#006B5C] disabled:opacity-50"
           >
             {busyKey === 'backup:platform' && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
-            {busyKey === 'backup:platform' ? 'Generating...' : 'Generate Full Platform Backup'}
+            {busyKey === 'backup:platform'
+              ? 'Generating...'
+              : backupPreset === 'full'
+                ? 'Generate Full Platform Backup'
+                : backupPreset === 'contacts'
+                  ? 'Generate Platform Contacts Backup'
+                  : backupPreset === 'staff_bookings'
+                    ? 'Generate Platform Staff Backup'
+                    : backupPreset === 'contacts_and_staff'
+                      ? 'Generate Platform CRM+Staff Backup'
+                      : 'Generate Platform Commerce Backup'}
           </button>
         </div>
       </div>

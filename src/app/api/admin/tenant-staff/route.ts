@@ -18,6 +18,8 @@ const PatchStaffSchema = z.object({
   action: z.enum(['update', 'bulk_update']).default('update'),
   id: z.string().uuid().optional(),
   tenantId: z.string().uuid().optional(),
+  targetTenantId: z.string().uuid().optional(),
+  reassignMode: z.enum(['move', 'copy']).default('move'),
   items: z.array(z.object({ id: z.string().uuid(), tenantId: z.string().uuid() })).min(1).max(200).optional(),
   displayName: z.string().trim().min(2).max(120).optional(),
   roleTitle: z.string().trim().max(100).optional().nullable(),
@@ -30,9 +32,94 @@ const BulkDeleteSchema = z.object({
   items: z.array(z.object({ id: z.string().uuid(), tenantId: z.string().uuid() })).min(1).max(200),
 });
 
+async function reassignStaffToTenant(params: {
+  admin: ReturnType<typeof createServiceClient>;
+  staffId: string;
+  fromTenantId: string;
+  targetTenantId: string;
+  mode: 'move' | 'copy';
+  actorUserId: string;
+}): Promise<{ ok: true; newId: string } | { ok: false; status: number; error: string }> {
+  const { admin, staffId, fromTenantId, targetTenantId, mode, actorUserId } = params;
+  if (fromTenantId === targetTenantId) return { ok: true, newId: staffId };
+
+  const [{ data: src }, { data: dstTenant }] = await Promise.all([
+    admin.from('staff_members').select('id, tenant_id, display_name, role_title, email, phone_e164, is_active').eq('id', staffId).eq('tenant_id', fromTenantId).maybeSingle(),
+    admin.from('tenants').select('id, name').eq('id', targetTenantId).maybeSingle(),
+  ]);
+  if (!src) return { ok: false, status: 404, error: 'Staff member not found.' };
+  if (!dstTenant) return { ok: false, status: 404, error: 'Target company not found.' };
+
+  if (mode === 'copy') {
+    const { data: cloned, error } = await admin
+      .from('staff_members')
+      .insert({
+        tenant_id: targetTenantId,
+        display_name: src.display_name,
+        role_title: src.role_title,
+        email: src.email,
+        phone_e164: src.phone_e164,
+        is_active: src.is_active,
+      })
+      .select('id')
+      .single();
+    if (error || !cloned) return { ok: false, status: 500, error: 'Could not copy staff member.' };
+    await admin.from('audit_logs').insert({
+      tenant_id: targetTenantId,
+      actor_user_id: actorUserId,
+      actor_platform_role: 'super_admin',
+      action: 'admin.tenant_staff.copied',
+      target_type: 'staff_member',
+      target_id: cloned.id,
+      metadata: { fromTenantId, toTenantId: targetTenantId, sourceStaffId: staffId },
+    });
+    return { ok: true, newId: cloned.id };
+  }
+
+  // Respect composite FK `bookings(staff_id, tenant_id) -> staff_members(id, tenant_id)`
+  const { count: bkCount } = await admin
+    .from('bookings')
+    .select('id', { count: 'exact', head: true })
+    .eq('staff_id', src.id)
+    .eq('tenant_id', fromTenantId);
+  if ((bkCount ?? 0) > 0) {
+    return {
+      ok: false,
+      status: 409,
+      error: `Cannot move: ${src.display_name} has ${bkCount} linked booking(s) in the current company. Use "Copy to Company" instead so historical bookings remain isolated.`,
+    };
+  }
+
+  // Clean old tenant-scoped assignments & schedules before moving tenant ownership
+  await Promise.all([
+    admin.from('staff_service_assignments').delete().eq('staff_id', src.id),
+    admin.from('availability_rules').delete().eq('staff_id', src.id),
+    admin.from('availability_exceptions').delete().eq('staff_id', src.id),
+  ]);
+
+  const { error: moveErr } = await admin
+    .from('staff_members')
+    .update({ tenant_id: targetTenantId, location_id: null })
+    .eq('id', src.id)
+    .eq('tenant_id', fromTenantId);
+  if (moveErr) return { ok: false, status: 500, error: 'Could not reassign staff member.' };
+
+  await admin.from('audit_logs').insert({
+    tenant_id: targetTenantId,
+    actor_user_id: actorUserId,
+    actor_platform_role: 'super_admin',
+    action: 'admin.tenant_staff.reassigned',
+    target_type: 'staff_member',
+    target_id: src.id,
+    metadata: { fromTenantId, toTenantId: targetTenantId, toTenantName: dstTenant.name },
+  });
+  return { ok: true, newId: src.id };
+}
+
 /**
  * Super Admin Cross-Tenant Staff Management FULL CRUD API.
- * Strictly guarded by `requirePlatformRole('super_admin')` and audited on every write.
+ * Supports pagination, A–Z / Z–A sorting, safe tenant reassignment (move/copy),
+ * bulk actions, booking statistics, and full audit logging.
  */
 export async function GET(request: NextRequest) {
   try {
@@ -41,14 +128,16 @@ export async function GET(request: NextRequest) {
     const tenantId = (sp.get('tenantId') ?? 'all').trim();
     const search = (sp.get('search') ?? '').trim().toLowerCase();
     const statusFilter = (sp.get('status') ?? 'all').trim().toLowerCase();
-    const sort = (sp.get('sort') ?? 'name').trim().toLowerCase();
+    const sort = (sp.get('sort') ?? 'name_asc').trim().toLowerCase();
+    const pageSize = Math.min(100, Math.max(5, Number(sp.get('pageSize') ?? '25') || 25));
+    const pageReq = Math.max(1, Number(sp.get('page') ?? '1') || 1);
 
     const admin = createServiceClient();
     let staffQ = admin
       .from('staff_members')
       .select('id, tenant_id, display_name, role_title, email, phone_e164, location_id, is_active, tenants(name, slug)')
       .order('display_name', { ascending: true })
-      .limit(1000);
+      .limit(2000);
     if (tenantId && tenantId !== 'all' && z.string().uuid().safeParse(tenantId).success) {
       staffQ = staffQ.eq('tenant_id', tenantId);
     }
@@ -71,9 +160,9 @@ export async function GET(request: NextRequest) {
     }
 
     const tenants = tenantsRes.data ?? [];
-    const tenantStatsMap = new Map<string, { tenantId: string; tenantName: string; total: number; active: number; inactive: number }>();
+    const tenantStatsMap = new Map<string, { tenantId: string; tenantName: string; tenantSlug: string; total: number; active: number; inactive: number }>();
     for (const t of tenants) {
-      tenantStatsMap.set(t.id, { tenantId: t.id, tenantName: t.name, total: 0, active: 0, inactive: 0 });
+      tenantStatsMap.set(t.id, { tenantId: t.id, tenantName: t.name, tenantSlug: t.slug, total: 0, active: 0, inactive: 0 });
     }
 
     let rows = (staffRes.data ?? []).map((s) => {
@@ -106,18 +195,29 @@ export async function GET(request: NextRequest) {
 
     if (search) {
       rows = rows.filter((r) =>
-        [r.displayName, r.roleTitle, r.email, r.phone, r.tenantName]
+        [r.displayName, r.roleTitle, r.email, r.phone, r.tenantName, r.tenantSlug]
           .filter(Boolean)
           .some((v) => String(v).toLowerCase().includes(search))
       );
     }
 
-    if (sort === 'company') rows.sort((a, b) => a.tenantName.localeCompare(b.tenantName) || a.displayName.localeCompare(b.displayName));
+    if (sort === 'company' || sort === 'company_asc') rows.sort((a, b) => a.tenantName.localeCompare(b.tenantName) || a.displayName.localeCompare(b.displayName));
+    else if (sort === 'company_desc') rows.sort((a, b) => b.tenantName.localeCompare(a.tenantName) || a.displayName.localeCompare(b.displayName));
+    else if (sort === 'name_desc') rows.sort((a, b) => b.displayName.localeCompare(a.displayName));
     else if (sort === 'bookings') rows.sort((a, b) => b.totalBookings - a.totalBookings);
     else rows.sort((a, b) => a.displayName.localeCompare(b.displayName));
 
+    const totalCount = rows.length;
+    const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
+    const page = Math.min(pageReq, totalPages);
+    const pagedRows = rows.slice((page - 1) * pageSize, page * pageSize);
+
     return NextResponse.json({
-      data: rows,
+      data: pagedRows,
+      totalCount,
+      page,
+      pageSize,
+      totalPages,
       tenants,
       tenantStats: Array.from(tenantStatsMap.values()).filter((s) => tenantId === 'all' || s.tenantId === tenantId),
     });
@@ -174,30 +274,50 @@ export async function PATCH(request: NextRequest) {
 
     if (parsed.data.action === 'bulk_update') {
       const items = parsed.data.items ?? [];
-      if (items.length === 0 || parsed.data.isActive === undefined) {
-        return NextResponse.json({ error: 'items and isActive are required for bulk update.' }, { status: 400 });
-      }
+      if (items.length === 0) return NextResponse.json({ error: 'Select at least one staff member.' }, { status: 400 });
+
       let updatedCount = 0;
+      const skipped: Array<{ id: string; reason: string }> = [];
+
       for (const item of items) {
-        const { data } = await admin
-          .from('staff_members')
-          .update({ is_active: parsed.data.isActive })
-          .eq('id', item.id)
-          .eq('tenant_id', item.tenantId)
-          .select('id')
-          .maybeSingle();
-        if (data?.id) updatedCount += 1;
+        if (parsed.data.targetTenantId && parsed.data.targetTenantId !== item.tenantId) {
+          const mv = await reassignStaffToTenant({
+            admin,
+            staffId: item.id,
+            fromTenantId: item.tenantId,
+            targetTenantId: parsed.data.targetTenantId,
+            mode: parsed.data.reassignMode,
+            actorUserId: operator.userId,
+          });
+          if (!mv.ok) {
+            skipped.push({ id: item.id, reason: mv.error });
+            continue;
+          }
+          updatedCount += 1;
+          continue;
+        }
+        if (parsed.data.isActive !== undefined) {
+          const { data } = await admin
+            .from('staff_members')
+            .update({ is_active: parsed.data.isActive })
+            .eq('id', item.id)
+            .eq('tenant_id', item.tenantId)
+            .select('id')
+            .maybeSingle();
+          if (data?.id) updatedCount += 1;
+        }
       }
+
       await admin.from('audit_logs').insert({
-        tenant_id: null,
+        tenant_id: items.length === 1 ? (parsed.data.targetTenantId ?? items[0].tenantId) : null,
         actor_user_id: operator.userId,
         actor_platform_role: 'super_admin',
-        action: 'admin.tenant_staff.bulk_updated',
+        action: parsed.data.targetTenantId ? 'admin.tenant_staff.bulk_reassigned' : 'admin.tenant_staff.bulk_updated',
         target_type: 'staff_member',
         target_id: 'bulk',
-        metadata: { count: updatedCount, isActive: parsed.data.isActive },
+        metadata: { count: updatedCount, skipped: skipped.length, targetTenantId: parsed.data.targetTenantId ?? null, reassignMode: parsed.data.reassignMode, isActive: parsed.data.isActive ?? null },
       });
-      return NextResponse.json({ ok: true, updatedCount });
+      return NextResponse.json({ ok: true, updatedCount, skipped });
     }
 
     if (!parsed.data.id || !parsed.data.tenantId) {
@@ -210,24 +330,40 @@ export async function PATCH(request: NextRequest) {
     if (parsed.data.phone !== undefined) patch.phone_e164 = parsed.data.phone ? normalizeToE164(parsed.data.phone, 'IN') : null;
     if (parsed.data.isActive !== undefined) patch.is_active = parsed.data.isActive;
 
-    const { data: updated, error } = await admin
-      .from('staff_members')
-      .update(patch)
-      .eq('id', parsed.data.id)
-      .eq('tenant_id', parsed.data.tenantId)
-      .select('id, display_name, is_active')
-      .maybeSingle();
-    if (error || !updated) return NextResponse.json({ error: 'Staff member not found.' }, { status: 404 });
+    if (Object.keys(patch).length > 0) {
+      const { data: updated, error } = await admin
+        .from('staff_members')
+        .update(patch)
+        .eq('id', parsed.data.id)
+        .eq('tenant_id', parsed.data.tenantId)
+        .select('id, display_name, is_active')
+        .maybeSingle();
+      if (error || !updated) return NextResponse.json({ error: 'Staff member not found.' }, { status: 404 });
+    }
+
+    let reassignedTo: string | null = null;
+    if (parsed.data.targetTenantId && parsed.data.targetTenantId !== parsed.data.tenantId) {
+      const mv = await reassignStaffToTenant({
+        admin,
+        staffId: parsed.data.id,
+        fromTenantId: parsed.data.tenantId,
+        targetTenantId: parsed.data.targetTenantId,
+        mode: parsed.data.reassignMode,
+        actorUserId: operator.userId,
+      });
+      if (!mv.ok) return NextResponse.json({ error: mv.error }, { status: mv.status });
+      reassignedTo = parsed.data.targetTenantId;
+    }
 
     await admin.from('audit_logs').insert({
-      tenant_id: parsed.data.tenantId,
+      tenant_id: reassignedTo ?? parsed.data.tenantId,
       actor_user_id: operator.userId,
       actor_platform_role: 'super_admin',
       action: 'admin.tenant_staff.updated',
       target_type: 'staff_member',
-      target_id: updated.id,
+      target_id: parsed.data.id,
     });
-    return NextResponse.json({ ok: true, data: updated });
+    return NextResponse.json({ ok: true, reassignedTo });
   } catch (err) {
     return toErrorResponse(err);
   }

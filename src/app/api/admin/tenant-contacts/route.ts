@@ -20,6 +20,8 @@ const PatchContactSchema = z.object({
   action: z.enum(['update', 'bulk_update']).default('update'),
   id: z.string().uuid().optional(),
   tenantId: z.string().uuid().optional(),
+  targetTenantId: z.string().uuid().optional(),
+  reassignMode: z.enum(['move', 'copy']).default('move'),
   items: z.array(z.object({ id: z.string().uuid(), tenantId: z.string().uuid() })).min(1).max(200).optional(),
   name: z.string().trim().min(1).max(160).optional(),
   phone: z.string().trim().max(32).optional(),
@@ -77,10 +79,147 @@ async function replaceContactTags(
   }
 }
 
+async function getContactTagNames(admin: ReturnType<typeof createServiceClient>, contactId: string): Promise<string[]> {
+  const { data } = await admin.from('contact_tags').select('tags(name)').eq('contact_id', contactId);
+  return (data ?? [])
+    .map((r) => {
+      const t = (r as { tags?: { name?: string } | Array<{ name?: string }> | null }).tags;
+      return Array.isArray(t) ? t[0]?.name : t?.name;
+    })
+    .filter((n): n is string => Boolean(n));
+}
+
+async function reassignContactToTenant(params: {
+  admin: ReturnType<typeof createServiceClient>;
+  contactId: string;
+  fromTenantId: string;
+  targetTenantId: string;
+  mode: 'move' | 'copy';
+  actorUserId: string;
+}): Promise<{ ok: true; newId: string } | { ok: false; status: number; error: string }> {
+  const { admin, contactId, fromTenantId, targetTenantId, mode, actorUserId } = params;
+  if (fromTenantId === targetTenantId) {
+    return { ok: true, newId: contactId };
+  }
+  const [srcMeta, dstMeta] = await Promise.all([
+    resolveTenantAccountOwner(admin, fromTenantId),
+    resolveTenantAccountOwner(admin, targetTenantId),
+  ]);
+  if (!srcMeta || !dstMeta) return { ok: false, status: 404, error: 'Source or target company not found.' };
+
+  const { data: src } = await admin
+    .from('contacts')
+    .select('id, name, phone, phone_normalized, email, company, opt_in_status, locale')
+    .eq('id', contactId)
+    .eq('account_id', srcMeta.accountId)
+    .maybeSingle();
+  if (!src) return { ok: false, status: 404, error: 'Contact not found.' };
+
+  const tagNames = await getContactTagNames(admin, src.id);
+
+  if (mode === 'copy') {
+    const { data: cloned, error: cloneErr } = await admin
+      .from('contacts')
+      .insert({
+        account_id: dstMeta.accountId,
+        user_id: dstMeta.ownerUserId,
+        name: src.name,
+        phone: src.phone || '',
+        email: src.email,
+        company: src.company,
+        ...(src.opt_in_status ? { opt_in_status: src.opt_in_status } : {}),
+        ...(src.locale ? { locale: src.locale } : {}),
+      })
+      .select('id')
+      .single();
+    if (cloneErr || !cloned) {
+      return {
+        ok: false,
+        status: cloneErr?.code === '23505' ? 409 : 500,
+        error: cloneErr?.code === '23505' ? `Phone already exists in ${dstMeta.tenantName}.` : 'Could not copy contact.',
+      };
+    }
+    if (tagNames.length > 0) {
+      await replaceContactTags(admin, dstMeta.accountId, dstMeta.ownerUserId, cloned.id, tagNames);
+    }
+    await admin.from('audit_logs').insert({
+      tenant_id: targetTenantId,
+      actor_user_id: actorUserId,
+      actor_platform_role: 'super_admin',
+      action: 'admin.tenant_contact.copied',
+      target_type: 'contact',
+      target_id: cloned.id,
+      metadata: { fromTenantId, toTenantId: targetTenantId, sourceContactId: contactId },
+    });
+    return { ok: true, newId: cloned.id };
+  }
+
+  // Guard composite cross-tenant FKs on conversations & deals (`(contact_id, account_id)`)
+  const [{ count: convCount }, { count: dealCount }] = await Promise.all([
+    admin.from('conversations').select('id', { count: 'exact', head: true }).eq('contact_id', src.id).eq('account_id', srcMeta.accountId),
+    admin.from('deals').select('id', { count: 'exact', head: true }).eq('contact_id', src.id).eq('account_id', srcMeta.accountId),
+  ]);
+  if ((convCount ?? 0) > 0 || (dealCount ?? 0) > 0) {
+    return {
+      ok: false,
+      status: 409,
+      error: `Cannot move: contact has ${convCount ?? 0} chat conversation(s) and ${dealCount ?? 0} deal(s) in ${srcMeta.tenantName}. Use "Copy to Company" instead so history stays intact.`,
+    };
+  }
+
+  // Check phone uniqueness in destination account before mutating
+  if (src.phone_normalized) {
+    const { data: clash } = await admin
+      .from('contacts')
+      .select('id')
+      .eq('account_id', dstMeta.accountId)
+      .eq('phone_normalized', src.phone_normalized)
+      .maybeSingle();
+    if (clash?.id) {
+      return { ok: false, status: 409, error: `A contact with this phone number already exists in ${dstMeta.tenantName}.` };
+    }
+  }
+
+  // Clear cross-tenant nullable links on source company so historical snapshots remain safe
+  await Promise.all([
+    admin.from('bookings').update({ contact_id: null }).eq('contact_id', src.id).eq('tenant_id', fromTenantId),
+    admin.from('orders').update({ contact_id: null }).eq('contact_id', src.id).eq('tenant_id', fromTenantId),
+    admin.from('contact_tags').delete().eq('contact_id', src.id),
+  ]);
+
+  const { error: moveErr } = await admin
+    .from('contacts')
+    .update({ account_id: dstMeta.accountId, user_id: dstMeta.ownerUserId, updated_at: new Date().toISOString() })
+    .eq('id', src.id)
+    .eq('account_id', srcMeta.accountId);
+  if (moveErr) {
+    return {
+      ok: false,
+      status: moveErr.code === '23505' ? 409 : 500,
+      error: moveErr.code === '23505' ? `Duplicate phone in ${dstMeta.tenantName}.` : 'Could not reassign contact.',
+    };
+  }
+
+  if (tagNames.length > 0) {
+    await replaceContactTags(admin, dstMeta.accountId, dstMeta.ownerUserId, src.id, tagNames);
+  }
+
+  await admin.from('audit_logs').insert({
+    tenant_id: targetTenantId,
+    actor_user_id: actorUserId,
+    actor_platform_role: 'super_admin',
+    action: 'admin.tenant_contact.reassigned',
+    target_type: 'contact',
+    target_id: src.id,
+    metadata: { fromTenantId, fromTenantName: srcMeta.tenantName, toTenantId: targetTenantId, toTenantName: dstMeta.tenantName },
+  });
+  return { ok: true, newId: src.id };
+}
+
 /**
  * Super Admin cross-tenant Contacts & Tags FULL CRUD API.
- * Supports `tenantId=all`, opt-in filter, tag filter, sort, profile detail,
- * bulk tag/status updates, bulk delete, and tenant-wise summary statistics.
+ * Supports `tenantId=all`, opt-in/tag filters, A–Z / Z–A sorting, pagination,
+ * profile detail, safe tenant reassignment (move/copy), bulk ops, and stats.
  */
 export async function GET(request: NextRequest) {
   try {
@@ -92,6 +231,8 @@ export async function GET(request: NextRequest) {
     const tagFilter = (sp.get('tag') ?? '').trim().toLowerCase();
     const sort = (sp.get('sort') ?? 'newest').trim().toLowerCase();
     const detailId = (sp.get('detailId') ?? '').trim();
+    const pageSize = Math.min(100, Math.max(5, Number(sp.get('pageSize') ?? '25') || 25));
+    const pageReq = Math.max(1, Number(sp.get('page') ?? '1') || 1);
 
     const admin = createServiceClient();
     const { data: tenantsRaw } = await admin
@@ -135,6 +276,7 @@ export async function GET(request: NextRequest) {
           ...contact,
           tenantId: meta.tenantId,
           tenantName: meta.tenantName,
+          tenantSlug: tenants.find((t) => t.id === meta.tenantId)?.slug ?? '',
           tags,
           notes: notesRes.data ?? [],
           orders: ordRes.data ?? [],
@@ -143,7 +285,6 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    // Resolve target tenant(s)
     const targetTenants =
       tenantId && tenantId !== 'all' && z.string().uuid().safeParse(tenantId).success
         ? tenants.filter((t) => t.id === tenantId)
@@ -156,7 +297,6 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    // If any tenant lacks legacy_account_id, resolve defensively
     const resolvedAccountIds: string[] = [];
     for (const t of targetTenants) {
       if (t.legacy_account_id) {
@@ -172,7 +312,7 @@ export async function GET(request: NextRequest) {
 
     const uniqueAccountIds = Array.from(new Set(resolvedAccountIds));
     if (uniqueAccountIds.length === 0) {
-      return NextResponse.json({ data: [], tags: [], tenants, tenantStats: [] });
+      return NextResponse.json({ data: [], totalCount: 0, page: 1, pageSize, totalPages: 1, tags: [], tenants, tenantStats: [] });
     }
 
     const [contactsRes, tagsRes] = await Promise.all([
@@ -181,7 +321,7 @@ export async function GET(request: NextRequest) {
         .select('id, account_id, name, phone, email, company, opt_in_status, created_at, updated_at')
         .in('account_id', uniqueAccountIds)
         .order('created_at', { ascending: false })
-        .limit(1000),
+        .limit(2000),
       admin.from('tags').select('id, account_id, name, color').in('account_id', uniqueAccountIds).order('name'),
     ]);
 
@@ -201,10 +341,9 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    // Tenant-wise stats (computed before search/tag facet filtering)
-    const statsByTenant = new Map<string, { tenantId: string; tenantName: string; total: number; optedIn: number; optedOut: number; withEmail: number }>();
+    const statsByTenant = new Map<string, { tenantId: string; tenantName: string; tenantSlug: string; total: number; optedIn: number; optedOut: number; withEmail: number }>();
     for (const t of tenants) {
-      statsByTenant.set(t.id, { tenantId: t.id, tenantName: t.name, total: 0, optedIn: 0, optedOut: 0, withEmail: 0 });
+      statsByTenant.set(t.id, { tenantId: t.id, tenantName: t.name, tenantSlug: t.slug, total: 0, optedIn: 0, optedOut: 0, withEmail: 0 });
     }
     for (const c of rawContacts) {
       const meta = accountMap.get(c.account_id);
@@ -236,19 +375,30 @@ export async function GET(request: NextRequest) {
     }
     if (search) {
       rows = rows.filter((c) =>
-        [c.name, c.phone, c.email, c.company, c.tenantName, ...c.tags.map((t) => t.name)]
+        [c.name, c.phone, c.email, c.company, c.tenantName, c.tenantSlug, ...c.tags.map((t) => t.name)]
           .filter(Boolean)
           .some((v) => String(v).toLowerCase().includes(search))
       );
     }
 
     if (sort === 'oldest') rows.sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
-    else if (sort === 'name') rows.sort((a, b) => (a.name ?? '').localeCompare(b.name ?? ''));
-    else if (sort === 'company') rows.sort((a, b) => a.tenantName.localeCompare(b.tenantName));
+    else if (sort === 'name' || sort === 'name_asc') rows.sort((a, b) => (a.name ?? '').localeCompare(b.name ?? ''));
+    else if (sort === 'name_desc') rows.sort((a, b) => (b.name ?? '').localeCompare(a.name ?? ''));
+    else if (sort === 'company' || sort === 'company_asc') rows.sort((a, b) => a.tenantName.localeCompare(b.tenantName) || (a.name ?? '').localeCompare(b.name ?? ''));
+    else if (sort === 'company_desc') rows.sort((a, b) => b.tenantName.localeCompare(a.tenantName) || (a.name ?? '').localeCompare(b.name ?? ''));
     else rows.sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
 
+    const totalCount = rows.length;
+    const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
+    const page = Math.min(pageReq, totalPages);
+    const pagedRows = rows.slice((page - 1) * pageSize, page * pageSize);
+
     return NextResponse.json({
-      data: rows,
+      data: pagedRows,
+      totalCount,
+      page,
+      pageSize,
+      totalPages,
       tags: tagsRes.data ?? [],
       tenants,
       tenantStats: Array.from(statsByTenant.values()).filter((s) => tenantId === 'all' || s.tenantId === tenantId),
@@ -323,8 +473,26 @@ export async function PATCH(request: NextRequest) {
       const items = parsed.data.items ?? [];
       if (items.length === 0) return NextResponse.json({ error: 'Select at least one contact.' }, { status: 400 });
       let updatedCount = 0;
+      const skipped: Array<{ id: string; reason: string }> = [];
       const metaCache = new Map<string, Awaited<ReturnType<typeof resolveTenantAccountOwner>>>();
+
       for (const item of items) {
+        if (parsed.data.targetTenantId && parsed.data.targetTenantId !== item.tenantId) {
+          const mv = await reassignContactToTenant({
+            admin,
+            contactId: item.id,
+            fromTenantId: item.tenantId,
+            targetTenantId: parsed.data.targetTenantId,
+            mode: parsed.data.reassignMode,
+            actorUserId: operator.userId,
+          });
+          if (!mv.ok) {
+            skipped.push({ id: item.id, reason: mv.error });
+            continue;
+          }
+          updatedCount += 1;
+          continue;
+        }
         let meta = metaCache.get(item.tenantId);
         if (meta === undefined) {
           meta = await resolveTenantAccountOwner(admin, item.tenantId);
@@ -348,16 +516,23 @@ export async function PATCH(request: NextRequest) {
       }
 
       await admin.from('audit_logs').insert({
-        tenant_id: items.length === 1 ? items[0].tenantId : null,
+        tenant_id: items.length === 1 ? (parsed.data.targetTenantId ?? items[0].tenantId) : null,
         actor_user_id: operator.userId,
         actor_platform_role: 'super_admin',
-        action: 'admin.tenant_contacts.bulk_updated',
+        action: parsed.data.targetTenantId ? 'admin.tenant_contacts.bulk_reassigned' : 'admin.tenant_contacts.bulk_updated',
         target_type: 'contact',
         target_id: 'bulk',
-        metadata: { count: updatedCount, optInStatus: parsed.data.optInStatus ?? null, addTagName: parsed.data.addTagName ?? null },
+        metadata: {
+          count: updatedCount,
+          skipped: skipped.length,
+          targetTenantId: parsed.data.targetTenantId ?? null,
+          reassignMode: parsed.data.reassignMode,
+          optInStatus: parsed.data.optInStatus ?? null,
+          addTagName: parsed.data.addTagName ?? null,
+        },
       });
 
-      return NextResponse.json({ ok: true, updatedCount });
+      return NextResponse.json({ ok: true, updatedCount, skipped });
     }
 
     if (!parsed.data.id || !parsed.data.tenantId) {
@@ -387,8 +562,22 @@ export async function PATCH(request: NextRequest) {
       await replaceContactTags(admin, meta.accountId, meta.ownerUserId, updated.id, parsed.data.tagNames);
     }
 
+    let reassignedTo: string | null = null;
+    if (parsed.data.targetTenantId && parsed.data.targetTenantId !== parsed.data.tenantId) {
+      const mv = await reassignContactToTenant({
+        admin,
+        contactId: updated.id,
+        fromTenantId: parsed.data.tenantId,
+        targetTenantId: parsed.data.targetTenantId,
+        mode: parsed.data.reassignMode,
+        actorUserId: operator.userId,
+      });
+      if (!mv.ok) return NextResponse.json({ error: mv.error }, { status: mv.status });
+      reassignedTo = parsed.data.targetTenantId;
+    }
+
     await admin.from('audit_logs').insert({
-      tenant_id: meta.tenantId,
+      tenant_id: reassignedTo ?? meta.tenantId,
       actor_user_id: operator.userId,
       actor_platform_role: 'super_admin',
       action: 'admin.tenant_contact.updated',
@@ -396,7 +585,7 @@ export async function PATCH(request: NextRequest) {
       target_id: updated.id,
     });
 
-    return NextResponse.json({ ok: true, data: updated });
+    return NextResponse.json({ ok: true, data: updated, reassignedTo });
   } catch (err) {
     return toErrorResponse(err);
   }
@@ -407,7 +596,6 @@ export async function DELETE(request: NextRequest) {
     const operator = await requirePlatformRole('super_admin');
     const admin = createServiceClient();
 
-    // Support bulk DELETE via JSON body OR single DELETE via query params
     const idParam = (request.nextUrl.searchParams.get('id') ?? '').trim();
     const tenantParam = (request.nextUrl.searchParams.get('tenantId') ?? '').trim();
 
