@@ -80,7 +80,7 @@ describe('GET /auth/callback', () => {
     expect(console.warn).toHaveBeenCalled();
   });
 
-  it('reports a link Supabase already rejected as expired, without touching the client', async () => {
+  it('routes expired upstream errors to /auth/verify with explicit expired status, without touching the client', async () => {
     const res = await GET(
       request(
         'error=access_denied&error_code=otp_expired&error_description=Email+link+is+invalid+or+has+expired',
@@ -88,14 +88,14 @@ describe('GET /auth/callback', () => {
     );
 
     expect(mocks.createClient).not.toHaveBeenCalled();
-    expect(res.headers.get('location')).toBe('/login?error=link_expired');
+    expect(res.headers.get('location')).toBe('/auth/verify?status=expired&type=signup&next=%2Fdashboard');
   });
 
-  it('treats a bare visit with no credential as an invalid link', async () => {
+  it('forwards a bare visit (e.g. legacy implicit hash link) to /auth/verify?legacy=1 without touching the client', async () => {
     const res = await GET(request('next=%2Fdashboard'));
 
     expect(mocks.createClient).not.toHaveBeenCalled();
-    expect(res.headers.get('location')).toBe('/login?error=link_invalid');
+    expect(res.headers.get('location')).toBe('/auth/verify?legacy=1&next=%2Fdashboard');
   });
 
   it('emits a relative Location so the redirect works behind a reverse proxy', async () => {

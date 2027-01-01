@@ -1,10 +1,11 @@
 "use client";
 
-import { Suspense, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { createClient } from "@/lib/supabase/client";
+import { parseSupabaseError } from "@/lib/auth/callback";
 import {
   SUPABASE_UNCONFIGURED_MESSAGE,
   isSupabaseConfigured,
@@ -42,15 +43,55 @@ function LoginPageInner() {
   // page to accept rather than to /dashboard.
   const inviteToken = searchParams.get("invite");
   const t = useTranslations("LoginPage");
-  // Set by /auth/callback when an emailed link (confirmation, password
-  // reset) could not be turned into a session — see src/lib/auth/callback.ts.
+  // Set by /auth/callback or /auth/verify — show distinct, honest feedback
+  // banners for verified, already verified, expired, used, email mismatch, and server errors.
+  const verifiedParam = searchParams.get("verified");
+  const alreadyVerifiedParam = searchParams.get("already_verified");
   const linkError = searchParams.get("error");
-  const linkErrorMessage =
-    linkError === "link_expired"
-      ? t("linkExpired")
-      : linkError === "link_invalid"
-        ? t("linkInvalid")
-        : null;
+  const [hashError, setHashError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.location.hash) return;
+    const hp = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+    const parsedErr = parseSupabaseError(hp);
+    if (parsedErr) {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+      queueMicrotask(() => setHashError(parsedErr));
+    }
+  }, []);
+
+  const effectiveLinkError = hashError ?? linkError;
+  const linkBanner: { tone: "success" | "info" | "warning" | "error"; text: string } | null =
+    verifiedParam === "1"
+      ? {
+          tone: "success",
+          text: "Your email address has been successfully verified! Sign in below to continue.",
+        }
+      : alreadyVerifiedParam === "1"
+        ? {
+            tone: "info",
+            text: "Your email address is already verified. You can safely sign in to your account.",
+          }
+        : effectiveLinkError === "link_expired"
+          ? { tone: "warning", text: t("linkExpired") }
+          : effectiveLinkError === "link_used"
+            ? {
+                tone: "warning",
+                text: "This verification token has already been used. If your email is already confirmed, sign in below — otherwise resend the email.",
+              }
+            : effectiveLinkError === "email_mismatch"
+              ? {
+                  tone: "error",
+                  text: "This verification link does not match the registered email address.",
+                }
+              : effectiveLinkError === "link_server_error"
+                ? {
+                    tone: "error",
+                    text: "Temporary server or network error while verifying your link. Please try again in a moment.",
+                  }
+                : effectiveLinkError === "link_invalid"
+                  ? { tone: "warning", text: t("linkInvalid") }
+                  : null;
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -133,9 +174,21 @@ function LoginPageInner() {
                 {SUPABASE_UNCONFIGURED_MESSAGE}
               </div>
             )}
-            {linkErrorMessage && !error && (
-              <div className="rounded-lg border border-amber-500/20 bg-amber-500/10 px-4 py-3 text-sm text-amber-900 dark:text-amber-300">
-                {linkErrorMessage}
+            {linkBanner && !error && (
+              <div
+                role="status"
+                aria-live="polite"
+                className={
+                  linkBanner.tone === "success"
+                    ? "rounded-lg border border-[#006B5C]/25 bg-[#E6F4EE] px-4 py-3 text-sm text-[#00473D]"
+                    : linkBanner.tone === "info"
+                      ? "rounded-lg border border-[#4F7DFF]/25 bg-[#EBF1FF] px-4 py-3 text-sm text-[#1D4ED8]"
+                      : linkBanner.tone === "error"
+                        ? "rounded-lg border border-red-500/20 bg-red-500/10 px-4 py-3 text-sm text-red-700 dark:text-red-400"
+                        : "rounded-lg border border-amber-500/25 bg-amber-500/10 px-4 py-3 text-sm text-amber-900 dark:text-amber-300"
+                }
+              >
+                {linkBanner.text}
               </div>
             )}
             {error && (

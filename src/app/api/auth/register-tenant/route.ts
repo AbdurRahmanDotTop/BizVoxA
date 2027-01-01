@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { createClient } from '@/lib/supabase/server';
 import { createServiceClient } from '@/lib/supabase/service';
 import { sendLifecycleEmail } from '@/lib/email/templates';
+import { buildVerifyPageUrl } from '@/lib/auth/callback';
 import { buildAuthCallbackUrl, resolveSiteOrigin } from '@/lib/config/site-url';
 import { checkRateLimit, getClientIp, rateLimitResponse } from '@/lib/rate-limit';
 
@@ -104,7 +105,16 @@ export async function POST(request: NextRequest) {
     }
     userId = linkData.user.id;
     verificationSentVia = 'brevo';
-    const actionLink = linkData.properties?.action_link;
+    const hashedToken = linkData.properties?.hashed_token;
+    const actionLink = hashedToken
+      ? buildVerifyPageUrl({
+          siteOrigin: origin,
+          tokenHash: hashedToken,
+          type: 'signup',
+          next: '/onboarding/activate',
+          uid: userId,
+        })
+      : linkData.properties?.action_link;
     await sendLifecycleEmail(
       'email_verification',
       { email: parsed.data.email, name: parsed.data.fullName },

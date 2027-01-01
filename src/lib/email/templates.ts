@@ -550,7 +550,7 @@ export function getSupabaseAuthEmailTemplates(siteOriginOverride?: string): Supa
         bodyHtml: `<p style="margin:0 0 12px 0;">Hello,</p>
           <p style="margin:0 0 12px 0;">Welcome to <strong>BizVoxa</strong>! Confirm <strong>{{ .Email }}</strong> using the button below to verify your email address and continue workspace activation.</p>`,
         ctaLabel: 'Verify Email Address',
-        ctaUrl: '{{ .ConfirmationURL }}',
+        ctaUrl: '{{ .SiteURL }}/auth/verify?token_hash={{ .TokenHash }}&type=signup&next=%2Fonboarding%2Factivate',
         secondaryNote:
           'Dashboard access unlocks only after both email verification and subscription payment confirmation are complete. If you did not sign up for BizVoxa, ignore this email.',
       }),
@@ -568,7 +568,7 @@ export function getSupabaseAuthEmailTemplates(siteOriginOverride?: string): Supa
         bodyHtml: `<p style="margin:0 0 12px 0;">We received a request to reset the password for <strong>{{ .Email }}</strong> on BizVoxa.</p>
           <p style="margin:0;">Use the button below to choose a new password. This link expires automatically.</p>`,
         ctaLabel: 'Reset Password',
-        ctaUrl: '{{ .ConfirmationURL }}',
+        ctaUrl: '{{ .SiteURL }}/auth/verify?token_hash={{ .TokenHash }}&type=recovery&next=%2Freset-password',
         secondaryNote: 'If you did not request a password reset, no action is needed.',
       }),
     },
@@ -584,7 +584,7 @@ export function getSupabaseAuthEmailTemplates(siteOriginOverride?: string): Supa
         bodyHtml: `<p style="margin:0 0 12px 0;">You have been invited to collaborate inside a BizVoxa workspace using <strong>{{ .Email }}</strong>.</p>
           <p style="margin:0;">Accept your invitation below to set up your access.</p>`,
         ctaLabel: 'Accept Invitation',
-        ctaUrl: '{{ .ConfirmationURL }}',
+        ctaUrl: '{{ .SiteURL }}/auth/verify?token_hash={{ .TokenHash }}&type=invite&next=%2Fdashboard',
       }),
     },
     {
@@ -598,7 +598,7 @@ export function getSupabaseAuthEmailTemplates(siteOriginOverride?: string): Supa
         heading: 'Sign in to BizVoxa',
         bodyHtml: `<p style="margin:0 0 12px 0;">Use the secure one-time link below to sign in to <strong>{{ .Email }}</strong> on BizVoxa.</p>`,
         ctaLabel: 'Sign In to BizVoxa',
-        ctaUrl: '{{ .ConfirmationURL }}',
+        ctaUrl: '{{ .SiteURL }}/auth/verify?token_hash={{ .TokenHash }}&type=magiclink&next=%2Fdashboard',
         secondaryNote: 'Never share sign-in links with anyone.',
       }),
     },
@@ -613,7 +613,7 @@ export function getSupabaseAuthEmailTemplates(siteOriginOverride?: string): Supa
         heading: 'Confirm your new email address',
         bodyHtml: `<p style="margin:0 0 12px 0;">Confirm updating your BizVoxa account email to <strong>{{ .NewEmail }}</strong> using the button below.</p>`,
         ctaLabel: 'Confirm Email Change',
-        ctaUrl: '{{ .ConfirmationURL }}',
+        ctaUrl: '{{ .SiteURL }}/auth/verify?token_hash={{ .TokenHash }}&type=email_change&next=%2Fsettings',
       }),
     },
   ];

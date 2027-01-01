@@ -47,7 +47,7 @@ export function sanitizeEmailActionUrl(rawUrl: string | undefined): string | nul
   if (!rawUrl) return null;
   const trimmed = rawUrl.trim();
   // Allow Supabase Go template placeholders verbatim for Auth templates
-  if (trimmed.startsWith('{{') && trimmed.endsWith('}}')) return trimmed;
+  if (trimmed.startsWith('{{') && (trimmed.endsWith('}}') || trimmed.startsWith('{{ .SiteURL }}/'))) return trimmed;
   if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return trimmed;
   try {
     const parsed = new URL(trimmed);

@@ -51,13 +51,13 @@
                 <table role="presentation" cellspacing="0" cellpadding="0" border="0" style="margin:24px 0 18px 0;">
           <tr>
             <td align="center" bgcolor="#006B5C" style="border-radius:8px;background-color:#006B5C;">
-              <a href="{{ .ConfirmationURL }}" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:13px 26px;font-family:Manrope,Arial,Helvetica,sans-serif;font-size:14px;font-weight:700;color:#FFFFFF;text-decoration:none;border-radius:8px;border:1px solid #006B5C;">Accept Invitation</a>
+              <a href="{{ .SiteURL }}/auth/verify?token_hash={{ .TokenHash }}&amp;type=invite&amp;next=%2Fdashboard" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:13px 26px;font-family:Manrope,Arial,Helvetica,sans-serif;font-size:14px;font-weight:700;color:#FFFFFF;text-decoration:none;border-radius:8px;border:1px solid #006B5C;">Accept Invitation</a>
             </td>
           </tr>
         </table>
         <p style="margin:0 0 8px 0;font-family:Manrope,Arial,Helvetica,sans-serif;font-size:12px;line-height:18px;color:#667085;">
           If the button does not work, copy and open this link in your browser:<br />
-          <a href="{{ .ConfirmationURL }}" style="color:#006B5C;word-break:break-all;text-decoration:underline;">{{ .ConfirmationURL }}</a>
+          <a href="{{ .SiteURL }}/auth/verify?token_hash={{ .TokenHash }}&amp;type=invite&amp;next=%2Fdashboard" style="color:#006B5C;word-break:break-all;text-decoration:underline;">{{ .SiteURL }}/auth/verify?token_hash={{ .TokenHash }}&amp;type=invite&amp;next=%2Fdashboard</a>
         </p>
                 
               </td>

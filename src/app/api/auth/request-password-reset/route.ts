@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { createClient } from '@/lib/supabase/server';
 import { createServiceClient } from '@/lib/supabase/service';
 import { buildAuthCallbackUrl, resolveSiteOrigin } from '@/lib/config/site-url';
+import { buildVerifyPageUrl } from '@/lib/auth/callback';
 import { sendLifecycleEmail } from '@/lib/email/templates';
 import { checkRateLimit, getClientIp, rateLimitResponse } from '@/lib/rate-limit';
 
@@ -45,15 +46,24 @@ export async function POST(request: NextRequest) {
         email,
         options: { redirectTo },
       });
-      if (!linkErr && linkData?.properties?.action_link) {
+      if (!linkErr && (linkData?.properties?.hashed_token || linkData?.properties?.action_link)) {
         const name =
           typeof linkData.user?.user_metadata?.full_name === 'string'
             ? linkData.user.user_metadata.full_name
             : undefined;
+        const resetUrl = linkData.properties?.hashed_token
+          ? buildVerifyPageUrl({
+              siteOrigin: origin,
+              tokenHash: linkData.properties.hashed_token,
+              type: 'recovery',
+              next: '/reset-password',
+              uid: linkData.user?.id,
+            })
+          : linkData.properties.action_link;
         await sendLifecycleEmail(
           'password_reset',
           { email, name },
-          { actionUrl: linkData.properties.action_link, userEmail: email },
+          { actionUrl: resetUrl, userEmail: email },
           { siteOrigin: origin }
         ).catch(() => null);
       }

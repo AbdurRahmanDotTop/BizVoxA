@@ -73,7 +73,8 @@ describe('BizVoxa branded email templates', () => {
     expect(authTpls).toHaveLength(5);
     for (const t of authTpls) {
       expect(t.subject).toContain('BizVoxa');
-      expect(t.html).toContain('{{ .ConfirmationURL }}');
+      expect(t.html).toContain('{{ .TokenHash }}');
+      expect(t.html).toContain('/auth/verify?token_hash=');
       expect(t.html.toLowerCase()).not.toContain('powered by supabase');
     }
   });

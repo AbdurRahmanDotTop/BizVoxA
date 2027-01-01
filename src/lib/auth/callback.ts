@@ -23,8 +23,23 @@ export const LOGIN_PATH = '/login';
 export type CallbackFailure =
   /** Supabase itself reported the link expired (`error_code=otp_expired`). */
   | 'link_expired'
+  /** Token was already consumed/used. */
+  | 'link_used'
+  /** Link did not match the registered email address. */
+  | 'email_mismatch'
+  /** Temporary upstream/network/server failure. */
+  | 'link_server_error'
   /** No `code` / `token_hash` at all, a bad `type`, or the exchange failed. */
   | 'link_invalid';
+
+export type VerificationOutcome =
+  | 'verified'
+  | 'already_verified'
+  | 'expired'
+  | 'used'
+  | 'email_mismatch'
+  | 'invalid'
+  | 'server_error';
 
 const MAX_NEXT_LENGTH = 2048;
 
@@ -110,10 +125,117 @@ export function parseEmailLink(params: URLSearchParams): EmailLink | null {
 export function parseSupabaseError(
   params: URLSearchParams,
 ): CallbackFailure | null {
-  const errorCode = params.get('error_code');
-  const error = params.get('error');
+  const errorCode = (params.get('error_code') ?? '').toLowerCase();
+  const error = (params.get('error') ?? '').toLowerCase();
+  const desc = (params.get('error_description') ?? '').toLowerCase();
   if (!errorCode && !error) return null;
-  return errorCode === 'otp_expired' ? 'link_expired' : 'link_invalid';
+  if (errorCode === 'otp_expired' || desc.includes('expired')) return 'link_expired';
+  if (desc.includes('already') && desc.includes('used')) return 'link_used';
+  if (desc.includes('mismatch') || desc.includes('does not match')) return 'email_mismatch';
+  if (error === 'server_error' || error === 'temporarily_unavailable') return 'link_server_error';
+  return 'link_invalid';
+}
+
+/**
+ * Classifies an Auth OTP/PKCE verification failure into a clear, user-facing
+ * outcome so email verification and password reset never display a misleading
+ * generic error when an account is already verified or a token expired.
+ */
+export function classifyAuthVerifyError(
+  rawMessage: string | null | undefined,
+  opts?: {
+    type?: EmailOtpType | null;
+    isAlreadyConfirmed?: boolean;
+    statusCode?: number;
+  }
+): VerificationOutcome {
+  const isEmailConfirm =
+    !opts?.type || opts.type === 'signup' || opts.type === 'email' || opts.type === 'email_change';
+  if (opts?.isAlreadyConfirmed && isEmailConfirm) {
+    return 'already_verified';
+  }
+  const msg = (rawMessage ?? '').toLowerCase();
+  if (opts?.statusCode && opts.statusCode >= 500) return 'server_error';
+  if (/network|fetch failed|timeout|temporarily|econn|503|502|500/.test(msg)) return 'server_error';
+  if (/already.*confirm|already.*verif/.test(msg) && isEmailConfirm) return 'already_verified';
+  if (/mismatch|does not match|different email/.test(msg)) return 'email_mismatch';
+  if (/already.*used|token.*consumed|one-time.*used|reused/.test(msg)) return 'used';
+  if (/expired|otp_expired/.test(msg)) return 'expired';
+  return 'invalid';
+}
+
+export function verificationOutcomeToFeedback(
+  outcome: VerificationOutcome,
+  type: EmailOtpType | null = 'signup'
+): { title: string; message: string; tone: 'success' | 'info' | 'warning' | 'error' } {
+  const isRecovery = type === 'recovery';
+  switch (outcome) {
+    case 'verified':
+      return {
+        tone: 'success',
+        title: isRecovery ? 'Identity verified' : 'Email verified!',
+        message: isRecovery
+          ? 'Your reset link has been verified. Redirecting you to set a new password.'
+          : 'Your email address has been successfully verified!',
+      };
+    case 'already_verified':
+      return {
+        tone: 'info',
+        title: 'Already verified',
+        message: 'Your email address is already verified. You can safely sign in to your account.',
+      };
+    case 'expired':
+      return {
+        tone: 'warning',
+        title: isRecovery ? 'Reset link expired' : 'Verification link expired',
+        message: isRecovery
+          ? 'This password reset link has expired. Please request a new reset link below.'
+          : 'This verification link has expired. Please sign in to resend a new verification email.',
+      };
+    case 'used':
+      return {
+        tone: 'warning',
+        title: isRecovery ? 'Reset link already used' : 'Verification token already used',
+        message: isRecovery
+          ? 'This password reset link has already been used. Request a fresh link to reset your password.'
+          : 'This verification token has already been used. If your email is not confirmed yet, sign in and resend the email.',
+      };
+    case 'email_mismatch':
+      return {
+        tone: 'error',
+        title: 'Email mismatch',
+        message: 'This verification link does not match the registered email address.',
+      };
+    case 'server_error':
+      return {
+        tone: 'error',
+        title: 'Temporary error',
+        message: 'Temporary server or network error while verifying your link. Please try again in a moment.',
+      };
+    default:
+      return {
+        tone: 'error',
+        title: isRecovery ? 'Invalid reset link' : 'Invalid verification link',
+        message: isRecovery
+          ? 'This password reset link is invalid. Please request a new reset link.'
+          : 'Invalid verification link. Please open the exact link from your email or request a new one.',
+      };
+  }
+}
+
+export function buildVerifyPageUrl(params: {
+  siteOrigin: string;
+  tokenHash: string;
+  type: EmailOtpType;
+  next: string;
+  uid?: string;
+}): string {
+  const u = new URL('/auth/verify', params.siteOrigin.replace(/\/+$/, ''));
+  u.searchParams.set('token_hash', params.tokenHash);
+  u.searchParams.set('type', params.type);
+  u.searchParams.set('next', safeNextPath(params.next));
+  if (params.uid) u.searchParams.set('uid', params.uid);
+  return u.toString();
 }
 
 export function loginFailurePath(reason: CallbackFailure): string {

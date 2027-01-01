@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_NEXT_PATH,
+  buildVerifyPageUrl,
+  classifyAuthVerifyError,
   isEmailOtpType,
   loginFailurePath,
   parseEmailLink,
   parseSupabaseError,
   relativeRedirect,
   safeNextPath,
+  verificationOutcomeToFeedback,
 } from './callback';
 
 describe('safeNextPath', () => {
@@ -121,10 +124,10 @@ describe('parseSupabaseError', () => {
     ).toBe('link_expired');
   });
 
-  it('maps any other upstream error to link_invalid', () => {
+  it('maps server errors distinctly and other upstream errors to link_invalid', () => {
     expect(
       parseSupabaseError(new URLSearchParams('error=server_error')),
-    ).toBe('link_invalid');
+    ).toBe('link_server_error');
     expect(
       parseSupabaseError(
         new URLSearchParams('error=access_denied&error_code=otp_disabled'),
@@ -157,5 +160,51 @@ describe('relativeRedirect', () => {
   it('never upgrades the path to an absolute URL', () => {
     const res = relativeRedirect('/dashboard');
     expect(res.headers.get('location')).not.toMatch(/^https?:/);
+  });
+});
+
+describe('classifyAuthVerifyError & verificationOutcomeToFeedback', () => {
+  it('prioritizes already_verified for email confirmation when account is confirmed', () => {
+    expect(
+      classifyAuthVerifyError('Email link is invalid or has expired', {
+        type: 'signup',
+        isAlreadyConfirmed: true,
+      }),
+    ).toBe('already_verified');
+    // Password reset must NEVER report already_verified just because email is confirmed!
+    expect(
+      classifyAuthVerifyError('Email link is invalid or has expired', {
+        type: 'recovery',
+        isAlreadyConfirmed: true,
+      }),
+    ).toBe('expired');
+  });
+
+  it('distinguishes expired, used, email mismatch, server error, and invalid tokens', () => {
+    expect(classifyAuthVerifyError('Token has expired or is invalid', { type: 'signup' })).toBe('expired');
+    expect(classifyAuthVerifyError('One-time token already used', { type: 'signup' })).toBe('used');
+    expect(classifyAuthVerifyError('Email address does not match token', { type: 'signup' })).toBe('email_mismatch');
+    expect(classifyAuthVerifyError('fetch failed', { type: 'signup' })).toBe('server_error');
+    expect(classifyAuthVerifyError('Bad token', { type: 'signup' })).toBe('invalid');
+  });
+
+  it('builds exact user-friendly messages and scanner-safe verify URLs', () => {
+    expect(verificationOutcomeToFeedback('verified', 'signup').message).toBe(
+      'Your email address has been successfully verified!',
+    );
+    expect(verificationOutcomeToFeedback('already_verified', 'signup').message).toBe(
+      'Your email address is already verified. You can safely sign in to your account.',
+    );
+    const url = buildVerifyPageUrl({
+      siteOrigin: 'https://bizvoxa.top',
+      tokenHash: 'hash_123',
+      type: 'signup',
+      next: '/onboarding/activate',
+      uid: '11111111-1111-4111-8111-111111111111',
+    });
+    expect(url).toContain('https://bizvoxa.top/auth/verify?');
+    expect(url).toContain('token_hash=hash_123');
+    expect(url).toContain('type=signup');
+    expect(url).toContain('next=%2Fonboarding%2Factivate');
   });
 });
