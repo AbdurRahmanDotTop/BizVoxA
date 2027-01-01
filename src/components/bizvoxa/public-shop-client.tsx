@@ -676,7 +676,7 @@ export function PublicShopClient({ slug }: { slug: string }) {
                   <div>
                     <p className="font-mono font-bold">{o.ref} · <span className="uppercase text-[#006B5C]">{o.status}</span></p>
                     <p className="text-muted-foreground">{o.items.map((i) => `${i.name_snapshot} ×${i.quantity}`).join(', ')}</p>
-                    <p className="font-mono">{formatMinor(o.totalMinor, o.currency)} · {o.paymentStatus}</p>
+                    <p className="font-mono capitalize">{formatMinor(o.totalMinor, o.currency)} · {o.paymentStatus.replaceAll('_', ' ')}</p>
                   </div>
                   <a href={o.trackUrl} className="rounded border border-[#006B5C] px-2.5 py-1 font-semibold text-[#006B5C]">Track</a>
                 </div>
@@ -701,15 +701,49 @@ export function PublicShopClient({ slug }: { slug: string }) {
         )}
       </AdminModal>
 
-      {/* Order Confirmation Modal */}
-      <AdminModal open={Boolean(confirmed)} onClose={() => setConfirmed(null)} title="Order Placed!" subtitle={confirmed ? `Reference: ${confirmed.orderNumber}` : ''} size="md">
+      {/* Order Confirmation Modal — Responsive & container-adaptive with pinned action footer */}
+      <AdminModal
+        open={Boolean(confirmed)}
+        onClose={() => setConfirmed(null)}
+        title="Order Placed!"
+        subtitle={confirmed ? `Reference: ${confirmed.orderNumber}` : ''}
+        size="lg"
+        footer={
+          confirmed ? (
+            <>
+              <button
+                type="button"
+                onClick={() => setConfirmed(null)}
+                className="w-full rounded-lg border border-border px-4 py-2 text-xs font-semibold hover:bg-muted sm:w-auto"
+              >
+                Continue Shopping
+              </button>
+              <a
+                href={confirmed.trackingUrl}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-border px-4 py-2 text-xs font-semibold hover:bg-muted sm:w-auto"
+              >
+                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                Track Order
+              </a>
+              {confirmed.checkoutUrl && (
+                <a
+                  href={confirmed.checkoutUrl}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#006B5C] px-4 py-2 text-xs font-semibold text-white hover:bg-[#00584B] sm:w-auto"
+                >
+                  Pay Now
+                </a>
+              )}
+            </>
+          ) : undefined
+        }
+      >
         {confirmed && (
-          <div className="space-y-4 text-xs">
-            <div className="flex items-center gap-2 rounded-lg bg-[#E6F4EE] p-3 text-[#00473D]">
-              <CheckCircle2 className="h-5 w-5 shrink-0" />
-              <div>
-                <p className="font-bold">Thank you! Order {confirmed.orderNumber} is confirmed.</p>
-                <p>Total: {formatMinor(confirmed.totalMinor, confirmed.currency)}</p>
+          <div className="min-w-0 space-y-4 text-xs">
+            <div className="flex items-start gap-2.5 rounded-xl bg-[#E6F4EE] p-3 text-[#00473D]">
+              <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0" aria-hidden="true" />
+              <div className="min-w-0">
+                <p className="break-words font-bold">Thank you! Order {confirmed.orderNumber} is confirmed.</p>
+                <p className="mt-0.5 font-mono">Total: {formatMinor(confirmed.totalMinor, confirmed.currency)}</p>
               </div>
             </div>
             {confirmed.offlineOption && (
@@ -722,15 +756,6 @@ export function PublicShopClient({ slug }: { slug: string }) {
                 referenceNote={`Order ${confirmed.orderNumber}`}
               />
             )}
-            <div className="flex flex-wrap gap-2">
-              {confirmed.checkoutUrl && (
-                <a href={confirmed.checkoutUrl} className="inline-flex items-center gap-1 rounded-lg bg-[#006B5C] px-3.5 py-2 font-semibold text-white">Pay Now</a>
-              )}
-              <a href={confirmed.trackingUrl} className="inline-flex items-center gap-1 rounded-lg border border-border px-3.5 py-2 font-semibold">
-                <ExternalLink className="h-3.5 w-3.5" /> Track Order
-              </a>
-              <button type="button" onClick={() => setConfirmed(null)} className="rounded-lg border border-border px-3.5 py-2 font-semibold">Continue Shopping</button>
-            </div>
           </div>
         )}
       </AdminModal>
