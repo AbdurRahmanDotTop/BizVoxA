@@ -40,6 +40,20 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  if (purpose === 'product_image') {
+    const ctx = await resolveTenantContext().catch(() => null);
+    if (!ctx) return NextResponse.json({ error: 'Workspace context missing' }, { status: 403 });
+    const catPath = `${ctx.tenantId}/${crypto.randomUUID()}.${fmt}`;
+    const admin = createServiceClient();
+    const { error: upErr } = await admin.storage.from('catalogue-media').upload(catPath, buf, {
+      contentType: IMAGE_MIME_BY_FORMAT[fmt],
+      upsert: false,
+    });
+    if (upErr) return NextResponse.json({ error: 'Could not store product image' }, { status: 500 });
+    const { data: pub } = admin.storage.from('catalogue-media').getPublicUrl(catPath);
+    return NextResponse.json({ ok: true, path: catPath, publicUrl: pub.publicUrl, format: fmt }, { status: 201 });
+  }
+
   let objectPath = '';
   if (purpose === 'platform_qr') {
     const isAdmin = await requirePlatformRole('super_admin').then(() => true).catch(() => false);

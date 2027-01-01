@@ -20,6 +20,7 @@ import {
   ScrollText,
   Settings,
   ShieldCheck,
+  ShoppingBag,
   Tag,
   Users,
   X,
@@ -35,6 +36,7 @@ import { EntitlementsPanel } from './entitlements-panel';
 import { EmailTemplatesPanel } from './email-templates-panel';
 import { AuditLogsPanel, IntegrationsPanel, SupportInquiriesPanel } from './ops-integrations-audit-panels';
 import { ContactFormsAdminPanel } from './contact-forms-admin-panel';
+import { CommerceAdminPanel } from './commerce-admin-panel';
 import { BackupsPanel } from './backups-panel';
 import { AdminFeedbackBanner, readApiJson, useAdminAction } from './admin-ui';
 import { formatBytes, formatDateTime } from './types';
@@ -50,6 +52,7 @@ type TabKey =
   | 'flags'
   | 'settings'
   | 'integrations'
+  | 'commerce'
   | 'contact-forms'
   | 'support'
   | 'backups'
@@ -88,6 +91,7 @@ const NAV_ITEMS: ReadonlyArray<{ key: TabKey; label: string; icon: typeof Layout
   { key: 'flags', label: 'Modules, Flags & CMS', icon: Flag },
   { key: 'settings', label: 'Platform Settings', icon: Settings },
   { key: 'integrations', label: 'Integrations', icon: Plug },
+  { key: 'commerce', label: 'Commerce & Bookings', icon: ShoppingBag },
   { key: 'contact-forms', label: 'Contact Forms & CRM', icon: QrCode },
   { key: 'support', label: 'Support & Inquiries', icon: LifeBuoy },
   { key: 'backups', label: 'Backups & Recovery', icon: DatabaseBackup },
@@ -310,6 +314,7 @@ export function SuperAdminControlCenter({ operatorEmail }: { operatorEmail?: str
           {tab === 'flags' && <FlagsCmsPanel />}
           {tab === 'settings' && <SettingsPanel />}
           {tab === 'integrations' && <IntegrationsPanel />}
+          {tab === 'commerce' && <CommerceAdminPanel />}
           {tab === 'contact-forms' && <ContactFormsAdminPanel />}
           {tab === 'support' && <SupportInquiriesPanel />}
           {tab === 'backups' && <BackupsPanel />}

@@ -14,6 +14,8 @@ import { loadBookingAvailabilityContext } from '@/lib/booking/server-load';
 import { syncBookingContact } from '@/lib/booking/contact-sync';
 import { syncBookingToGoogleCalendar } from '@/lib/booking/google-calendar';
 import { sendBookingNotifications } from '@/lib/booking/notifications';
+import { createTenantCheckoutForPurpose, listSafeTenantPaymentOptions } from '@/lib/commerce/order-server';
+import { buildSiteUrl } from '@/lib/config/site-url';
 import { checkRateLimit, getClientIp, rateLimitResponse } from '@/lib/rate-limit';
 
 const PublicBookSchema = z.object({
@@ -29,6 +31,8 @@ const PublicBookSchema = z.object({
   // Strictly 1 seat per public booking — multi-seat payloads are rejected!
   quantity: z.literal(1, { error: 'Each booking is limited to 1 seat.' }).default(1),
   idempotencyKey: z.string().trim().min(8).max(128).optional(),
+  connectionId: z.string().uuid().optional(),
+  offlineReferenceNote: z.string().trim().max(400).optional(),
 });
 
 function hasLiveSupabase(): boolean {
@@ -124,6 +128,7 @@ export async function GET(
 
   const configuredDays = Array.from(new Set((rulesRes.data ?? []).map((r) => r.weekday))).sort();
   const workingDays = configuredDays.length > 0 ? configuredDays : [1, 2, 3, 4, 5, 6];
+  const paymentOptions = await listSafeTenantPaymentOptions(admin, tenant.id);
 
   return NextResponse.json({
     found: true,
@@ -134,6 +139,7 @@ export async function GET(
       workingDays,
       bookingConfig,
       whatsappNumber,
+      shopUrl: buildSiteUrl(`/shop/${tenant.slug}`, _request.headers.get('origin') ?? undefined),
       waBookingUrl: whatsappNumber
         ? buildWhatsAppShareUrl({ phone: whatsappNumber, message: 'BOOK' })
         : null,
@@ -142,6 +148,7 @@ export async function GET(
     resources: resourcesRes.data ?? [],
     staff: staffRes.data ?? [],
     locations: locationsRes.data ?? [],
+    paymentOptions,
   });
 }
 
@@ -332,6 +339,33 @@ export async function POST(
   const bookingRef = booking.id.slice(0, 8).toUpperCase();
   const bookingKind = (service as { booking_kind?: string }).booking_kind ?? 'appointment';
   const meetingType = (service as { meeting_type?: string }).meeting_type ?? 'in_person';
+  const trackingUrl = buildSiteUrl(`/track/${bookingRef}`, request.headers.get('origin') ?? undefined);
+
+  // If paid booking and customer selected a tenant payment gateway (or online gateway exists), create real checkout session!
+  let checkout: unknown = null;
+  if (payableMinor > 0 && parsed.data.connectionId) {
+    const payRes = await createTenantCheckoutForPurpose({
+      admin,
+      tenantId: tenant.id,
+      purposeType: 'booking',
+      purposeId: booking.id,
+      amountMinor: payableMinor,
+      currency: booking.currency,
+      connectionId: parsed.data.connectionId,
+      customerName: parsed.data.customerName,
+      customerEmail: parsed.data.customerEmail,
+      customerPhone: phoneE164,
+      description: `${service.name} (${bookingRef})`,
+      offlineReferenceNote: parsed.data.offlineReferenceNote,
+      requestOrigin: request.headers.get('origin'),
+    });
+    if (!('error' in payRes)) {
+      checkout = payRes;
+      await admin
+        .from('booking_payments')
+        .upsert({ booking_id: booking.id, intent_id: payRes.intentId }, { onConflict: 'booking_id,intent_id' });
+    }
+  }
 
   // Auto-send Email + WhatsApp confirmation AND sync Google Calendar when confirmed
   const [notifResult, calResult] = await Promise.all([
@@ -407,6 +441,8 @@ export async function POST(
       calendarSync: calResult,
       contactSync: { synced: contactSync.synced, created: contactSync.created, tagsAssigned: contactSync.tagsAssigned },
       publicToken: token,
+      trackingUrl,
+      checkout,
     },
     { status: 201 }
   );

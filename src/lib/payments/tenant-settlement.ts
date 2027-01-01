@@ -16,6 +16,11 @@
 import { reconcileVerifiedPayment } from './adapter';
 import { verifyGatewayTransactionStatus, type DecryptedConnectionRow } from './checkout-engine';
 import { GATEWAY_REGISTRY } from './registry';
+import { syncBookingToGoogleCalendar } from '@/lib/booking/google-calendar';
+import { sendBookingNotifications } from '@/lib/booking/notifications';
+import { sendOrderNotifications } from '@/lib/commerce/order-notifications';
+import { buildSiteUrl } from '@/lib/config/site-url';
+import { formatMinorAmount, getGlobalCurrencyConfig } from '@/lib/currency/global';
 import type { createServiceClient } from '@/lib/supabase/service';
 
 export interface TenantIntentSettlementInput {
@@ -189,14 +194,136 @@ export async function reconcileAndSettleTenantIntent(params: {
           .update({ status: 'confirmed', hold_expires_at: null, updated_at: nowIso })
           .eq('id', intent.purpose_id)
           .eq('tenant_id', intent.tenant_id)
-          .eq('status', 'hold');
-      } else if (intent.purpose_type === 'order' && intent.purpose_id) {
+          .in('status', ['hold', 'pending_payment']);
+
         await admin
+          .from('booking_payments')
+          .upsert({ booking_id: intent.purpose_id, intent_id: intent.id }, { onConflict: 'booking_id,intent_id' });
+
+        // Fire branded confirmation + calendar sync (non-fatal)
+        try {
+          const [{ data: bk }, { data: ten }] = await Promise.all([
+            admin
+              .from('bookings')
+              .select('id, customer_name, customer_phone_e164, customer_email, starts_at, ends_at, tenant_timezone, price_minor, currency, booking_services(name, booking_kind, meeting_type), resources(name), staff_members(display_name)')
+              .eq('id', intent.purpose_id)
+              .eq('tenant_id', intent.tenant_id)
+              .maybeSingle(),
+            admin.from('tenants').select('name').eq('id', intent.tenant_id).maybeSingle(),
+          ]);
+          if (bk) {
+            const curCfg = await getGlobalCurrencyConfig();
+            const svcObj = (bk as { booking_services?: { name?: string; booking_kind?: string; meeting_type?: string } }).booking_services;
+            const resObj = (bk as { resources?: { name?: string } }).resources;
+            const stfObj = (bk as { staff_members?: { display_name?: string } }).staff_members;
+            const bRef = bk.id.slice(0, 8).toUpperCase();
+            await sendBookingNotifications({
+              tenantId: intent.tenant_id,
+              bookingId: bk.id,
+              businessName: ten?.name ?? 'BizVoxa',
+              event: 'confirmed',
+              bookingRef: bRef,
+              bookingKind: svcObj?.booking_kind ?? 'appointment',
+              meetingType: svcObj?.meeting_type ?? 'in_person',
+              serviceName: svcObj?.name ?? 'Booking',
+              customerName: bk.customer_name,
+              customerPhoneE164: bk.customer_phone_e164,
+              customerEmail: bk.customer_email,
+              startsAtIso: bk.starts_at,
+              endsAtIso: bk.ends_at,
+              timeZone: bk.tenant_timezone ?? 'Asia/Kolkata',
+              resourceName: resObj?.name ?? null,
+              staffName: stfObj?.display_name ?? null,
+              status: 'confirmed',
+              amountLabel: formatMinorAmount(live.amountMinor, live.currency, curCfg.currencies, { trimTrailingZeros: true }),
+              customNote: `Payment verified! Receipt: ${buildSiteUrl(`/api/payments/receipt/${intent.id}`)} · Track: ${buildSiteUrl(`/track/${bRef}`)}`,
+            });
+            void syncBookingToGoogleCalendar({
+              tenantId: intent.tenant_id,
+              bookingId: bk.id,
+              action: 'upsert',
+              summary: `${svcObj?.name ?? 'Booking'} — ${bk.customer_name}`,
+              description: `Paid Ref: ${bRef}\nPhone: ${bk.customer_phone_e164}`,
+              startsAtIso: bk.starts_at,
+              endsAtIso: bk.ends_at,
+              timeZone: bk.tenant_timezone ?? 'Asia/Kolkata',
+              attendeeEmail: bk.customer_email ?? undefined,
+              attendeeName: bk.customer_name,
+            });
+          }
+        } catch {
+          // Notification failure must never roll back verified payment settlement
+        }
+      } else if (intent.purpose_type === 'order' && intent.purpose_id) {
+        const { data: ord } = await admin
           .from('orders')
-          .update({ status: 'paid', updated_at: nowIso })
+          .select('id, order_number, status, total_minor, amount_paid_minor, currency, customer_name, customer_phone_e164, customer_email, fulfillment_status, order_items(name_snapshot, quantity)')
           .eq('id', intent.purpose_id)
           .eq('tenant_id', intent.tenant_id)
-          .in('status', ['draft', 'pending_payment']);
+          .maybeSingle();
+
+        if (ord) {
+          const newPaidMinor = Number(ord.amount_paid_minor ?? 0) + Number(live.amountMinor);
+          const isFullyPaid = newPaidMinor >= Number(ord.total_minor);
+          const nextOrderStatus = isFullyPaid ? 'paid' : 'paid';
+          const nextPaymentStatus = isFullyPaid ? 'paid' : 'partial';
+          const nextFulfillment = ord.fulfillment_status === 'new' ? 'confirmed' : ord.fulfillment_status;
+
+          await admin
+            .from('orders')
+            .update({
+              status: ord.status === 'paid_stock_conflict' ? 'paid_stock_conflict' : nextOrderStatus,
+              amount_paid_minor: newPaidMinor,
+              payment_status: nextPaymentStatus,
+              fulfillment_status: nextFulfillment,
+              updated_at: nowIso,
+            })
+            .eq('id', ord.id)
+            .eq('tenant_id', intent.tenant_id);
+
+          await admin.from('order_events').insert({
+            order_id: ord.id,
+            tenant_id: intent.tenant_id,
+            event_type: isFullyPaid ? 'payment.verified' : 'payment.partial_verified',
+            from_status: ord.status,
+            to_status: nextOrderStatus,
+            note: `Verified payment of ${live.currency} ${(live.amountMinor / 100).toFixed(2)} (${params.providerPaymentIdHint || intent.provider_reference_id})`,
+            metadata: { intentId: intent.id, amountMinor: live.amountMinor, newPaidMinor, isFullyPaid },
+          });
+
+          try {
+            const [{ data: ten }, curCfg] = await Promise.all([
+              admin.from('tenants').select('name').eq('id', intent.tenant_id).maybeSingle(),
+              getGlobalCurrencyConfig(),
+            ]);
+            const itemsList = ((ord as { order_items?: Array<{ name_snapshot: string; quantity: number }> }).order_items ?? [])
+              .map((it) => `${it.name_snapshot} ×${it.quantity}`)
+              .join(', ');
+            const orderRef = ord.order_number || ord.id.slice(0, 8).toUpperCase();
+            await sendOrderNotifications({
+              tenantId: intent.tenant_id,
+              orderId: ord.id,
+              businessName: ten?.name ?? 'BizVoxa',
+              event: isFullyPaid ? 'payment_received' : 'partial_payment',
+              orderNumber: orderRef,
+              customerName: ord.customer_name || 'Customer',
+              customerPhoneE164: ord.customer_phone_e164,
+              customerEmail: ord.customer_email,
+              itemsSummary: itemsList || 'Order items',
+              totalLabel: formatMinorAmount(Number(ord.total_minor), ord.currency, curCfg.currencies, { trimTrailingZeros: true }),
+              paidLabel: formatMinorAmount(newPaidMinor, ord.currency, curCfg.currencies, { trimTrailingZeros: true }),
+              balanceLabel: isFullyPaid
+                ? undefined
+                : formatMinorAmount(Math.max(0, Number(ord.total_minor) - newPaidMinor), ord.currency, curCfg.currencies, { trimTrailingZeros: true }),
+              paymentStatus: isFullyPaid ? 'PAID' : 'PARTIAL (Advance Paid)',
+              fulfillmentStatus: nextFulfillment,
+              trackingUrl: buildSiteUrl(`/track/${orderRef}`),
+              receiptUrl: buildSiteUrl(`/api/payments/receipt/${intent.id}`),
+            });
+          } catch {
+            // Non-fatal notification error
+          }
+        }
       }
     }
 

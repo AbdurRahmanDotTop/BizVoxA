@@ -28,6 +28,7 @@ import { resumeAwaitingReply, runAutomationsForTrigger } from '@/lib/automations
 import { dispatchInboundToFlows } from '@/lib/flows/engine'
 import { dispatchInboundToAiReply } from '@/lib/ai/auto-reply'
 import { dispatchInboundToWaBooking } from '@/lib/booking/whatsapp-chat-booking'
+import { dispatchInboundToWaCommerce, parseMetaOrderPayload } from '@/lib/commerce/whatsapp-commerce'
 import { dispatchWebhookEvent } from '@/lib/webhooks/deliver'
 import {
   applyBroadcastRecipientStatus,
@@ -113,6 +114,7 @@ interface WhatsAppMessage {
    */
   errors?: MetaError[]
   referral?: unknown
+  order?: { catalog_id?: string; text?: string; product_items?: Array<{ product_retailer_id?: string; quantity?: number; item_price?: number; currency?: string }> }
 }
 
 /**
@@ -996,13 +998,32 @@ async function processMessage(
   // Runs before AI auto-reply when neither a visual Flow nor a waiting
   // automation consumed the message, using live services/prices/slots/seats.
   const bookingPhone = identity.phone || message.from || ''
+  const waCustomerPhone = bookingPhone ? (bookingPhone.startsWith('+') ? bookingPhone : `+${bookingPhone}`) : ''
+  const metaOrderItems = message.type === 'order' ? parseMetaOrderPayload(message.order) : []
+
+  const waCommerceResult =
+    !contentConsumed && phoneNumberId && waCustomerPhone && (metaOrderItems.length > 0 || !interactiveReplyId?.startsWith('bvx_bk:'))
+      ? await dispatchInboundToWaCommerce({
+          accountId,
+          contactId: contactRecord.id,
+          conversationId: conversation.id,
+          customerPhoneE164: waCustomerPhone,
+          customerName: contactRecord.name ?? undefined,
+          inboundText,
+          interactiveReplyId,
+          metaOrderItems: metaOrderItems.length > 0 ? metaOrderItems : undefined,
+          phoneNumberId,
+          accessToken,
+        })
+      : { consumed: false }
+
   const waBookingResult =
-    !contentConsumed && phoneNumberId && bookingPhone
+    !contentConsumed && !waCommerceResult.consumed && phoneNumberId && waCustomerPhone
       ? await dispatchInboundToWaBooking({
           accountId,
           contactId: contactRecord.id,
           conversationId: conversation.id,
-          customerPhoneE164: bookingPhone.startsWith('+') ? bookingPhone : `+${bookingPhone}`,
+          customerPhoneE164: waCustomerPhone,
           inboundText,
           interactiveReplyId,
           phoneNumberId,
@@ -1015,7 +1036,7 @@ async function processMessage(
   // the account has enabled it. Awaited inside `after()` (same reason as
   // the webhook dispatch below); `dispatchInboundToAiReply` owns its
   // eligibility gates + try/catch and never throws.
-  if (!contentConsumed && !waBookingResult.consumed && !interactiveReplyId && inboundText.trim()) {
+  if (!contentConsumed && !waCommerceResult.consumed && !waBookingResult.consumed && !interactiveReplyId && inboundText.trim()) {
     await dispatchInboundToAiReply({
       accountId,
       conversationId: conversation.id,
@@ -1222,6 +1243,17 @@ async function parseMessageContent(
 
     case 'reaction':
       return { ...empty, contentText: message.reaction?.emoji || null }
+
+    case 'order': {
+      const parsedItems = parseMetaOrderPayload(message.order)
+      const summary = parsedItems.length > 0
+        ? parsedItems.map((p) => `${p.sku} ×${p.quantity}`).join(', ')
+        : 'Empty order'
+      return {
+        ...empty,
+        contentText: `[WhatsApp Order] ${summary}${message.order?.text ? ` — ${message.order.text}` : ''}`,
+      }
+    }
 
     case 'interactive': {
       // The customer tapped a reply button or a list row on a message

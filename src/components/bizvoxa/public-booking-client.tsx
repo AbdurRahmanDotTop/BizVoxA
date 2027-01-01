@@ -18,7 +18,19 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { useGlobalConfig } from './global-config-provider';
+import { PaymentMethodDetails } from './payment-method-details';
+import { launchGatewayCheckout } from './gateway-checkout-launcher';
 import type { BookingKind, BookingPageConfig } from '@/lib/booking/share';
+import type { PaymentProvider } from '@/lib/payments/adapter';
+
+interface PublicPayOption {
+  connectionId: string;
+  provider: PaymentProvider;
+  label: string;
+  environment: 'sandbox' | 'live';
+  isOffline: boolean;
+  publicConfig: Record<string, unknown>;
+}
 
 interface LiveService {
   id: string;
@@ -72,6 +84,7 @@ interface BusinessMeta {
   workingDays?: number[];
   bookingConfig?: BookingPageConfig;
   whatsappNumber?: string;
+  shopUrl?: string | null;
   waBookingUrl?: string | null;
 }
 
@@ -116,11 +129,19 @@ export function PublicBookingClient({ slug }: { slug: string }) {
     kind: 'ok' | 'err';
     text: string;
     waShareUrl?: string | null;
+    trackingUrl?: string | null;
+    checkoutUrl?: string | null;
+    offlineOpt?: PublicPayOption | null;
+    offlineAmountMinor?: number;
+    offlineCurrency?: string;
     emailStatus?: string | null;
     waStatus?: string | null;
     details?: string[];
   } | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [paymentOptions, setPaymentOptions] = useState<PublicPayOption[]>([]);
+  const [selectedConnId, setSelectedConnId] = useState('');
+  const [offlineRefNote, setOfflineRefNote] = useState('');
 
   useEffect(() => {
     let cancelled = false;
@@ -137,6 +158,7 @@ export function PublicBookingClient({ slug }: { slug: string }) {
             found: boolean;
             business?: BusinessMeta;
             services?: LiveService[];
+            paymentOptions?: PublicPayOption[];
           };
           if (!data.found) {
             setNotFound(true);
@@ -145,6 +167,9 @@ export function PublicBookingClient({ slug }: { slug: string }) {
           setBusiness(data.business ?? { name: slug, slug });
           const svcList = data.services ?? [];
           setServices(svcList);
+          const opts = data.paymentOptions ?? [];
+          setPaymentOptions(opts);
+          if (opts.length > 0) setSelectedConnId(opts[0].connectionId);
           const defKind = data.business?.bookingConfig?.defaultKind ?? 'all';
           setKindFilter(defKind);
           const firstMatch =
@@ -303,17 +328,27 @@ export function PublicBookingClient({ slug }: { slug: string }) {
           notes: notes || undefined,
           startsAtIso: selectedSlotIso,
           quantity: 1,
+          connectionId: selectedConnId || undefined,
+          offlineReferenceNote: offlineRefNote.trim() || undefined,
         }),
       });
       const body = (await res.json().catch(() => ({}))) as {
         error?: string;
         confirmationMessage?: string;
         whatsappShareUrl?: string;
+        trackingUrl?: string;
+        checkout?: {
+          checkoutMode?: 'redirect' | 'razorpay_modal' | 'payu_form' | 'manual' | null;
+          checkoutUrl?: string | null;
+          gatewayPayloadMeta?: Record<string, unknown> | null;
+        } | null;
         notifications?: { email?: string; whatsapp?: string };
         contactSync?: { created?: boolean };
         data?: {
           id: string;
           status: string;
+          price_minor?: number;
+          currency?: string;
           service_name?: string;
           booking_kind?: string;
           starts_at?: string;
@@ -345,14 +380,29 @@ export function PublicBookingClient({ slug }: { slug: string }) {
         `Status: ${body.data?.status ?? 'created'}`,
       ].filter(Boolean);
 
+      const chosenOpt = paymentOptions.find((o) => o.connectionId === selectedConnId) ?? null;
       setMessage({
         kind: 'ok',
         text: `${body.data?.booking_kind === 'meeting' ? 'Meeting' : 'Appointment'} ${body.data?.status ?? 'created'}! ${body.confirmationMessage ?? ''}`,
         waShareUrl: body.whatsappShareUrl ?? null,
+        trackingUrl: body.trackingUrl ?? null,
+        checkoutUrl: body.checkout?.checkoutUrl ?? null,
+        offlineOpt: body.checkout?.checkoutMode === 'manual' ? chosenOpt : null,
+        offlineAmountMinor: Number(body.data?.price_minor ?? 0),
+        offlineCurrency: body.data?.currency ?? 'INR',
         emailStatus: body.notifications?.email ?? null,
         waStatus: body.notifications?.whatsapp ?? null,
         details,
       });
+      if (body.checkout?.checkoutMode && body.checkout.checkoutMode !== 'manual') {
+        await launchGatewayCheckout({
+          checkoutMode: body.checkout.checkoutMode,
+          checkoutUrl: body.checkout.checkoutUrl ?? null,
+          gatewayPayloadMeta: body.checkout.gatewayPayloadMeta ?? null,
+          onCancelled: (m) => setMessage((prev) => prev ? { ...prev, text: `${prev.text} (${m})` } : prev),
+          onError: (m) => setMessage((prev) => prev ? { ...prev, text: `${prev.text} (${m})` } : prev),
+        });
+      }
       void fetchAvailability();
     } catch {
       setMessage({ kind: 'err', text: 'Network error while submitting booking. Please retry.' });
@@ -675,6 +725,48 @@ export function PublicBookingClient({ slug }: { slug: string }) {
         <input maxLength={500} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Any special request or topic" className="mt-1 w-full rounded-md border border-border bg-background px-3 py-2 text-sm" />
       </label>
 
+      {(() => {
+        const curSvc = services.find((s) => s.id === serviceId);
+        const isPaidSvc = curSvc && Number(curSvc.price_minor) > 0 && curSvc.payment_mode !== 'none' && curSvc.payment_mode !== 'pay_later';
+        if (!isPaidSvc || paymentOptions.length === 0) return null;
+        const activeOpt = paymentOptions.find((o) => o.connectionId === selectedConnId) ?? paymentOptions[0];
+        return (
+          <div className="sm:col-span-2 space-y-2 rounded-xl border border-[#009F88]/30 bg-[#E6F4EE]/30 p-3 text-xs">
+            <p className="font-bold text-[#00473D]">Payment Method ({formatMinor(Number(curSvc.price_minor), curSvc.currency)})</p>
+            <select
+              aria-label="Select payment gateway"
+              value={selectedConnId}
+              onChange={(e) => setSelectedConnId(e.target.value)}
+              className="w-full rounded-md border border-border bg-background px-3 py-2 text-sm"
+            >
+              {paymentOptions.map((po) => (
+                <option key={po.connectionId} value={po.connectionId}>
+                  {po.label} ({po.isOffline ? 'Manual Verify' : po.environment})
+                </option>
+              ))}
+            </select>
+            {activeOpt?.isOffline && (
+              <div className="space-y-2 pt-1">
+                <PaymentMethodDetails
+                  provider={activeOpt.provider}
+                  publicConfig={activeOpt.publicConfig}
+                  totalMinor={Number(curSvc.price_minor)}
+                  currency={curSvc.currency}
+                  formattedAmount={formatMinor(Number(curSvc.price_minor), curSvc.currency)}
+                  referenceNote={curSvc.name}
+                />
+                <input
+                  value={offlineRefNote}
+                  onChange={(e) => setOfflineRefNote(e.target.value)}
+                  placeholder="Optional UTR / payment reference if already paid"
+                  className="w-full rounded-md border border-border bg-background px-3 py-2 text-xs"
+                />
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
       {message && (
         <div role="status" className={`sm:col-span-2 space-y-2 rounded-xl px-4 py-3 text-sm ${message.kind === 'ok' ? 'bg-[#E6F4EE] text-[#00382E]' : 'bg-[#FFEDE9] text-[#5D1807]'}`}>
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -682,17 +774,41 @@ export function PublicBookingClient({ slug }: { slug: string }) {
               {message.kind === 'ok' ? <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" /> : <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />}
               <span>{message.text}</span>
             </div>
-            {message.kind === 'ok' && message.waShareUrl && (
-              <a
-                href={message.waShareUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 rounded-md bg-[#006B5C] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#00584B]"
-              >
-                <MessageCircle className="h-3.5 w-3.5" aria-hidden="true" />Share Confirmation on WhatsApp
-              </a>
+            {message.kind === 'ok' && (message.waShareUrl || message.trackingUrl || message.checkoutUrl) && (
+              <div className="flex flex-wrap gap-2">
+                {message.checkoutUrl && (
+                  <a href={message.checkoutUrl} className="inline-flex items-center gap-1 rounded-md bg-[#101828] px-3 py-1.5 text-xs font-semibold text-white">
+                    Pay Now
+                  </a>
+                )}
+                {message.trackingUrl && (
+                  <a href={message.trackingUrl} className="inline-flex items-center gap-1 rounded-md border border-[#006B5C]/40 bg-white px-3 py-1.5 text-xs font-semibold text-[#00382E]">
+                    Track / Manage Booking
+                  </a>
+                )}
+                {message.waShareUrl && (
+                  <a
+                    href={message.waShareUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 rounded-md bg-[#006B5C] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#00584B]"
+                  >
+                    <MessageCircle className="h-3.5 w-3.5" aria-hidden="true" />Share Confirmation on WhatsApp
+                  </a>
+                )}
+              </div>
             )}
           </div>
+          {message.kind === 'ok' && message.offlineOpt && (message.offlineAmountMinor ?? 0) > 0 && (
+            <PaymentMethodDetails
+              provider={message.offlineOpt.provider}
+              publicConfig={message.offlineOpt.publicConfig}
+              totalMinor={message.offlineAmountMinor!}
+              currency={message.offlineCurrency || 'INR'}
+              formattedAmount={formatMinor(message.offlineAmountMinor!, message.offlineCurrency || 'INR')}
+              referenceNote="Booking Payment"
+            />
+          )}
           {message.details && message.details.length > 0 && (
             <div className="flex flex-wrap gap-1.5 text-xs">
               {message.details.map((d) => (

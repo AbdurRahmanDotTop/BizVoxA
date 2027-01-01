@@ -92,8 +92,8 @@ export const BACKUP_SECTIONS: readonly BackupSectionSpec[] = [
   {
     key: 'commerce_orders',
     label: 'Catalogue, Products & Orders',
-    description: 'Catalogues, products, variants, orders, immutable order items, and inventory reservations.',
-    tenantTables: ['catalogues', 'products', 'product_variants', 'orders', 'order_items', 'inventory_reservations'],
+    description: 'Catalogues, products, variants, orders, immutable order items, events, and inventory reservations.',
+    tenantTables: ['catalogues', 'products', 'product_variants', 'orders', 'order_items', 'order_events', 'inventory_reservations', 'wa_commerce_sessions'],
     legacyTables: [],
   },
   {

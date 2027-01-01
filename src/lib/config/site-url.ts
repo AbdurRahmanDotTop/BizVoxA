@@ -151,3 +151,28 @@ export function buildAuthCallbackUrl(nextPath: string, request?: Request): strin
   const safeNext = nextPath.startsWith('/') && !nextPath.startsWith('//') ? nextPath : '/dashboard';
   return `${origin}/auth/callback?next=${encodeURIComponent(safeNext)}`;
 }
+
+/** Builds a safe absolute URL using canonical origin resolution (accepting Request or origin string). */
+export function buildSiteUrl(path: string, originOrRequest?: Request | string | null): string {
+  let baseOrigin: string;
+  if (originOrRequest instanceof Request) {
+    baseOrigin = resolveSiteOrigin(originOrRequest);
+  } else if (typeof originOrRequest === 'string' && originOrRequest.trim()) {
+    const normalized = normalizeOrigin(originOrRequest);
+    if (normalized) {
+      const host = new URL(normalized).hostname;
+      baseOrigin =
+        isTrustedSiteHost(host) || (process.env.NODE_ENV !== 'production' && isLocalHostname(host))
+          ? host === 'www.bizvoxa.top' || host === 'bizvoxa.top'
+            ? PRODUCTION_SITE_URL
+            : normalized
+          : resolveSiteOrigin();
+    } else {
+      baseOrigin = resolveSiteOrigin();
+    }
+  } else {
+    baseOrigin = resolveSiteOrigin();
+  }
+  const safePath = path.startsWith('/') && !path.startsWith('//') ? path : `/${path.replace(/^\/+/, '')}`;
+  return `${baseOrigin}${safePath}`;
+}

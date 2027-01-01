@@ -12,6 +12,18 @@ function makeMockAdmin(existingIntentStatus = 'created') {
   const admin = {
     from(table: string) {
       return {
+        select() {
+          const sChain = {
+            eq: () => sChain,
+            maybeSingle: async () => ({ data: null, error: null }),
+            single: async () => ({ data: null, error: null }),
+          };
+          return sChain;
+        },
+        upsert(row: Record<string, unknown>) {
+          inserts.push({ table, row });
+          return Promise.resolve({ error: null });
+        },
         update(patch: Record<string, unknown>) {
           updates.push({ table, patch });
           const chain = {

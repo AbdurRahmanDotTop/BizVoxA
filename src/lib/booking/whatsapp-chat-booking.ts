@@ -23,10 +23,16 @@ import { normalizeToE164 } from '@/lib/crm/routing-and-export';
 import { parseTstzRange } from '@/lib/booking/availability';
 import { syncBookingContact } from '@/lib/booking/contact-sync';
 import { syncBookingToGoogleCalendar } from '@/lib/booking/google-calendar';
+import { buildSiteUrl } from '@/lib/config/site-url';
+import { createTenantCheckoutForPurpose, listSafeTenantPaymentOptions } from '@/lib/commerce/order-server';
+import { isWithinPolicyWindow, parseCommerceConfig } from '@/lib/commerce/store-config';
 
 export { parseTstzRange };
 
 const TRIGGER_RE = /\b(book|booking|appointment|meeting|reserve|slot|schedule)\b/i;
+const MY_BOOKINGS_RE = /^(?:my\s+bookings?|track\s+booking(?:\s+([a-z0-9-]{6,12}))?|booking\s+status(?:\s+([a-z0-9-]{6,12}))?)$/i;
+const CANCEL_BK_RE = /^cancel\s+booking\s+([a-z0-9-]{6,12})$/i;
+const RESCHEDULE_BK_RE = /^reschedule(?:\s+booking)?\s+([a-z0-9-]{6,12})$/i;
 const HINDI_TRIGGERS = ['अपॉइंटमेंट', 'बुक', 'मीटिंग', 'स्लॉट'];
 const CANCEL_RE = /^(cancel|stop|exit|quit|abort|रद्द)$/i;
 const META_GRAPH_VERSION = process.env.META_GRAPH_API_VERSION ?? 'v21.0';
@@ -46,7 +52,13 @@ export interface HolidayException {
 export function isBookingTrigger(text: string, interactiveReplyId?: string | null): boolean {
   if (interactiveReplyId && interactiveReplyId.startsWith('bvx_bk:')) return true;
   const trimmed = text.trim();
-  return TRIGGER_RE.test(trimmed) || HINDI_TRIGGERS.some((w) => trimmed.includes(w));
+  return (
+    MY_BOOKINGS_RE.test(trimmed) ||
+    CANCEL_BK_RE.test(trimmed) ||
+    RESCHEDULE_BK_RE.test(trimmed) ||
+    TRIGGER_RE.test(trimmed) ||
+    HINDI_TRIGGERS.some((w) => trimmed.includes(w))
+  );
 }
 
 function hhmmToMinutes(hhmm: string): number {
@@ -318,6 +330,95 @@ export async function dispatchInboundToWaBooking(input: {
         .eq('id', activeSession.id);
       await sendText(input.phoneNumberId, input.accessToken, input.customerPhoneE164, 'Booking cancelled. Reply *BOOK* anytime to start again.');
       return { consumed: true, step: 'cancelled' };
+    }
+
+    // Self-service booking tracking, cancellation & reschedule (always allowed outside wizard!)
+    const trackMatch = text.match(MY_BOOKINGS_RE);
+    if (!activeSession && (trackMatch || replyId === 'bvx_bk:my')) {
+      const refHint = (trackMatch?.[1] ?? trackMatch?.[2] ?? '').trim().toUpperCase();
+      const { data: bks } = await admin
+        .from('bookings')
+        .select('id, status, starts_at, ends_at, price_minor, currency, booking_services(name), resources(name)')
+        .eq('tenant_id', tenantId)
+        .eq('customer_phone_e164', input.customerPhoneE164)
+        .order('starts_at', { ascending: false })
+        .limit(8);
+
+      const curCfg = await getGlobalCurrencyConfig();
+      const filtered = refHint ? (bks ?? []).filter((b) => b.id.slice(0, 8).toUpperCase().startsWith(refHint)) : (bks ?? []).slice(0, 5);
+      if (filtered.length === 0) {
+        await sendText(input.phoneNumberId, input.accessToken, input.customerPhoneE164, `No bookings found for your number. Reply *BOOK* to schedule an appointment or meeting.`);
+        return { consumed: true, step: 'tracked' };
+      }
+      const lines = filtered.map((b) => {
+        const ref = b.id.slice(0, 8).toUpperCase();
+        const svcName = (b as { booking_services?: { name?: string } }).booking_services?.name ?? 'Booking';
+        const seatName = (b as { resources?: { name?: string } }).resources?.name;
+        const when = new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Kolkata' }).format(new Date(b.starts_at));
+        const priceTxt = Number(b.price_minor) > 0 ? formatMinorAmount(Number(b.price_minor), b.currency, curCfg.currencies, { trimTrailingZeros: true }) : 'Free';
+        return [
+          `📅 *${ref}* — ${b.status.toUpperCase()}`,
+          `${svcName}${seatName ? ` · ${seatName}` : ''}`,
+          `${when} IST · ${priceTxt}`,
+          `Track: ${buildSiteUrl(`/track/${ref}`)}`,
+          ...(['hold', 'pending_payment', 'confirmed'].includes(b.status) ? [`Reply *CANCEL BOOKING ${ref}* or *RESCHEDULE ${ref}*`] : []),
+        ].join('\n');
+      });
+      await sendText(input.phoneNumberId, input.accessToken, input.customerPhoneE164, `🗓️ *Your Bookings (${companyName})*\n\n${lines.join('\n\n')}`);
+      return { consumed: true, step: 'tracked' };
+    }
+
+    const cancelBkMatch = text.match(CANCEL_BK_RE);
+    if (!activeSession && cancelBkMatch) {
+      const refCode = cancelBkMatch[1].toUpperCase();
+      const [{ data: bks }, { data: settings }] = await Promise.all([
+        admin.from('bookings').select('id, status, starts_at, ends_at, booking_services(name)').eq('tenant_id', tenantId).eq('customer_phone_e164', input.customerPhoneE164),
+        admin.from('tenant_settings').select('commerce_config').eq('tenant_id', tenantId).maybeSingle(),
+      ]);
+      const target = (bks ?? []).find((b) => b.id.slice(0, 8).toUpperCase() === refCode);
+      if (!target || !['hold', 'pending_payment', 'confirmed'].includes(target.status)) {
+        await sendText(input.phoneNumberId, input.accessToken, input.customerPhoneE164, `Active booking *${refCode}* not found for your number.`);
+        return { consumed: true, step: 'tracked' };
+      }
+      const policyCfg = parseCommerceConfig(settings?.commerce_config);
+      const win = isWithinPolicyWindow({ targetIso: target.starts_at, windowHours: policyCfg.cancelWindowHours, allow: policyCfg.allowCustomerCancel });
+      if (!win.allowed) {
+        await sendText(input.phoneNumberId, input.accessToken, input.customerPhoneE164, `⚠️ Cannot cancel *${refCode}*: ${win.reason}`);
+        return { consumed: true, step: 'tracked' };
+      }
+      await admin.from('bookings').update({ status: 'cancelled', hold_expires_at: null, updated_at: new Date().toISOString() }).eq('id', target.id).eq('tenant_id', tenantId);
+      await admin.from('booking_events').insert({ booking_id: target.id, tenant_id: tenantId, event_type: 'status_changed', from_status: target.status, to_status: 'cancelled', metadata: { source: 'whatsapp_self_service' } });
+      void syncBookingToGoogleCalendar({ tenantId, bookingId: target.id, action: 'delete', summary: 'Cancelled', description: '', startsAtIso: target.starts_at, endsAtIso: target.ends_at, timeZone: 'Asia/Kolkata' });
+      await sendText(input.phoneNumberId, input.accessToken, input.customerPhoneE164, `✅ Booking *${refCode}* has been cancelled and the slot released.\nReply *BOOK* anytime to book again.`);
+      return { consumed: true, step: 'cancelled' };
+    }
+
+    const reschedMatch = text.match(RESCHEDULE_BK_RE);
+    if (!activeSession && reschedMatch) {
+      const refCode = reschedMatch[1].toUpperCase();
+      const [{ data: bks }, { data: settings }, { data: tenSlug }] = await Promise.all([
+        admin.from('bookings').select('id, status, starts_at').eq('tenant_id', tenantId).eq('customer_phone_e164', input.customerPhoneE164),
+        admin.from('tenant_settings').select('commerce_config').eq('tenant_id', tenantId).maybeSingle(),
+        admin.from('tenants').select('slug').eq('id', tenantId).maybeSingle(),
+      ]);
+      const target = (bks ?? []).find((b) => b.id.slice(0, 8).toUpperCase() === refCode);
+      if (!target) {
+        await sendText(input.phoneNumberId, input.accessToken, input.customerPhoneE164, `Booking *${refCode}* not found for your number.`);
+        return { consumed: true, step: 'tracked' };
+      }
+      const policyCfg = parseCommerceConfig(settings?.commerce_config);
+      const win = isWithinPolicyWindow({ targetIso: target.starts_at, windowHours: policyCfg.rescheduleWindowHours, allow: policyCfg.allowCustomerReschedule });
+      if (!win.allowed) {
+        await sendText(input.phoneNumberId, input.accessToken, input.customerPhoneE164, `⚠️ Cannot reschedule *${refCode}*: ${win.reason}`);
+        return { consumed: true, step: 'tracked' };
+      }
+      await sendText(
+        input.phoneNumberId,
+        input.accessToken,
+        input.customerPhoneE164,
+        `🔄 To reschedule *${refCode}*, pick a new date & slot here:\n${buildSiteUrl(`/track/${refCode}`)}\n\nOr reply *CANCEL BOOKING ${refCode}* and then *BOOK* to pick a fresh slot on WhatsApp. (Direct page: ${buildSiteUrl(`/book/${tenSlug?.slug ?? ''}`)})`
+      );
+      return { consumed: true, step: 'tracked' };
     }
 
     // No active session — only enter when trigger keyword matches!
@@ -645,6 +746,43 @@ export async function dispatchInboundToWaBooking(input: {
         });
       }
 
+      const bookingRef = booking.id.slice(0, 8).toUpperCase();
+      const trackingUrl = buildSiteUrl(`/track/${bookingRef}`);
+      let paymentLine = '';
+      let paymentStatusLabel = payableMinor > 0 ? 'HOLD (Payment pending)' : 'Confirmed (No prepay)';
+
+      if (payableMinor > 0) {
+        const payOpts = await listSafeTenantPaymentOptions(admin, tenantId);
+        if (payOpts.length > 0) {
+          const payRes = await createTenantCheckoutForPurpose({
+            admin,
+            tenantId,
+            purposeType: 'booking',
+            purposeId: booking.id,
+            amountMinor: payableMinor,
+            currency: svc.currency,
+            connectionId: payOpts[0].connectionId,
+            customerName: activeSession.collected_name || 'Customer',
+            customerPhone: activeSession.collected_phone_e164 || input.customerPhoneE164,
+            description: `${svc.name} (${bookingRef})`,
+          });
+          if (!('error' in payRes)) {
+            if (payRes.checkoutUrl) {
+              paymentLine = `\n\n💳 *Pay Now to Confirm:* ${payRes.checkoutUrl}`;
+              paymentStatusLabel = 'Awaiting Online Payment';
+            } else if (payRes.offlineDetails) {
+              const cfg = payRes.offlineDetails.publicConfig;
+              const bits = [
+                cfg.vpa ? `UPI: ${String(cfg.vpa)}` : null,
+                cfg.accountNumber ? `Bank: ${String(cfg.bankName ?? '')} A/c ${String(cfg.accountNumber)} IFSC ${String(cfg.ifscCode ?? '')}` : null,
+              ].filter(Boolean);
+              if (bits.length > 0) paymentLine = `\n\n📲 *Manual Payment Details:*\n${bits.join('\n')}\nShare UTR/ref once paid.`;
+              paymentStatusLabel = 'Offline Verification Pending';
+            }
+          }
+        }
+      }
+
       const startFmt = new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeZone: 'Asia/Kolkata' }).format(new Date(booking.starts_at));
       const timeFmt = `${new Intl.DateTimeFormat('en-IN', { timeStyle: 'short', timeZone: 'Asia/Kolkata' }).format(new Date(booking.starts_at))} – ${new Intl.DateTimeFormat('en-IN', { timeStyle: 'short', timeZone: 'Asia/Kolkata' }).format(new Date(booking.ends_at))}`;
 
@@ -657,13 +795,13 @@ export async function dispatchInboundToWaBooking(input: {
           customerName: activeSession.collected_name || 'Customer',
           phone: activeSession.collected_phone_e164 || input.customerPhoneE164,
           serviceName: svc.name,
-          priceLabel: Number(svc.price_minor) === 0 ? 'Free' : formatMinorAmount(Number(svc.price_minor), svc.currency, curConfig.currencies, { trimTrailingZeros: true }),
+          priceLabel: Number(svc.price_minor) === 0 ? 'Free' : formatMinorAmount(payableMinor > 0 ? payableMinor : Number(svc.price_minor), svc.currency, curConfig.currencies, { trimTrailingZeros: true }),
           dateLabel: startFmt,
           timeLabel: `${timeFmt} (IST)`,
           seatName: resRow?.name ?? 'Standard Slot',
-          bookingRef: booking.id.slice(0, 8).toUpperCase(),
-          paymentStatus: payableMinor > 0 ? 'HOLD (Payment pending)' : 'Confirmed (No prepay)',
-        })
+          bookingRef,
+          paymentStatus: paymentStatusLabel,
+        }) + `${paymentLine}\n🔎 *Track / Manage:* ${trackingUrl}`
       );
 
       return { consumed: true, step: 'completed', bookingId: booking.id };
