@@ -105,24 +105,53 @@ export async function GET(
     });
   }
 
-  // Otherwise check Tenant customer payment intents
+  // Otherwise check Tenant customer payment intents (with full server-side reconciliation!)
   const { data: ten } = await admin
     .from('payment_intents')
-    .select('id, tenant_id, connection_id, purpose_type, amount_minor, currency, status, provider_reference_id, last_error_message, created_at')
+    .select('id, tenant_id, connection_id, purpose_type, purpose_id, amount_minor, amount_paid_minor, currency, status, provider_reference_id, last_error_message, created_at')
     .eq('public_token_hash', tokenHash)
     .maybeSingle();
 
   if (ten) {
+    let status = String(ten.status);
+    let errorMessage = ten.last_error_message;
+    let providerName: string | undefined;
+
+    if (ten.connection_id) {
+      const { data: conn } = await admin
+        .from('payment_provider_connections')
+        .select('id, tenant_id, provider, environment, display_label, key_id_enc, key_secret_enc, webhook_secret_enc, public_config, is_active')
+        .eq('id', ten.connection_id)
+        .eq('tenant_id', ten.tenant_id)
+        .maybeSingle();
+      if (conn) {
+        providerName = conn.provider;
+        if (['created', 'pending'].includes(status) && conn.is_active && ten.provider_reference_id) {
+          const { reconcileAndSettleTenantIntent } = await import('@/lib/payments/tenant-settlement');
+          const res = await reconcileAndSettleTenantIntent({
+            admin,
+            intent: ten,
+            conn: conn as DecryptedConnectionRow,
+          });
+          status = res.status;
+          if (!res.settled && res.outcome === 'failed') {
+            errorMessage = res.message;
+          }
+        }
+      }
+    }
+
     return NextResponse.json({
       scope: 'tenant',
       intentId: ten.id,
-      reference: ten.id.slice(0, 8),
+      reference: ten.id.slice(0, 8).toUpperCase(),
+      provider: providerName,
       amountMinor: Number(ten.amount_minor),
       currency: ten.currency,
-      status: ten.status,
-      retryPath: '/payments',
-      receiptPath: null,
-      errorMessage: ten.last_error_message,
+      status,
+      retryPath: '/payments?tab=overview',
+      receiptPath: ['paid', 'offline_verified'].includes(status) ? `/api/payments/receipt/${ten.id}` : null,
+      errorMessage,
       createdAt: ten.created_at,
     });
   }

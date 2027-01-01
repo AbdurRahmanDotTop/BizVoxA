@@ -19,7 +19,7 @@ export async function GET() {
     const [tenantsRes, waRes, payRes, chRes, calRes] = await Promise.all([
       admin.from('tenants').select('id, name, slug'),
       admin.from('wa_connections').select('id, tenant_id, waba_id, phone_number_id, display_phone_number, verified_name, onboarding_mode, is_coexistence, status, quality_rating, messaging_tier, last_health_check_at'),
-      admin.from('payment_provider_connections').select('id, tenant_id, provider, environment, display_label, is_active, created_at'),
+      admin.from('payment_provider_connections').select('id, tenant_id, provider, environment, display_label, is_active, health_status, last_error, last_tested_at, created_at'),
       admin.from('channel_connections').select('id, tenant_id, channel, status, created_at'),
       admin.from('meeting_integrations').select('id, tenant_id, provider, external_account_email, status, created_at'),
     ]);

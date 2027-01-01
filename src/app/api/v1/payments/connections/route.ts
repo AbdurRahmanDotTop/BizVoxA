@@ -255,6 +255,14 @@ export async function PATCH(request: NextRequest) {
           ? normalizePemKey(parsed.data.keySecret)
           : parsed.data.keySecret
         : undefined;
+    if (providerKey === 'bank_transfer') {
+      const acctRaw =
+        typeof nextCfg.accountNumber === 'string' && nextCfg.accountNumber.trim()
+          ? nextCfg.accountNumber.trim()
+          : parsed.data.keyId;
+      if (acctRaw) nextCfg.accountMasked = maskAccountNumber(acctRaw);
+      patch.public_config = nextCfg;
+    }
     if (parsed.data.keyId) patch.key_id_enc = encrypt(parsed.data.keyId);
     if (nextKeySecretRaw) patch.key_secret_enc = encrypt(nextKeySecretRaw);
     if (parsed.data.webhookSecret) patch.webhook_secret_enc = encrypt(parsed.data.webhookSecret);
@@ -271,6 +279,20 @@ export async function PATCH(request: NextRequest) {
       const effKeyId = parsed.data.keyId ?? (existing.key_id_enc ? decrypt(existing.key_id_enc) : '');
       const effKeySec = nextKeySecretRaw ?? (existing.key_secret_enc ? decrypt(existing.key_secret_enc) : '');
       const effWh = parsed.data.webhookSecret ?? (existing.webhook_secret_enc ? decrypt(existing.webhook_secret_enc) : '');
+      if (providerKey === 'payglocal') {
+        const pg = parsePayGlocalCreds({
+          rawKeyId: effKeyId,
+          rawSecret: effKeySec,
+          webhookSecret: effWh,
+          publicConfig: nextCfg,
+          environment: nextEnv,
+        });
+        if (pg.merchantId) nextCfg.merchantId = pg.merchantId;
+        if (pg.keyId) nextCfg.keyId = pg.keyId;
+        nextCfg.encryptionMode = pg.encryptionMode;
+        nextCfg.webhookMode = pg.webhookMode;
+        patch.public_config = nextCfg;
+      }
       const v = validateGatewayConfiguration({
         provider: providerKey,
         environment: nextEnv,
@@ -313,7 +335,7 @@ export async function PATCH(request: NextRequest) {
       .update(patch)
       .eq('id', parsed.data.id)
       .eq('tenant_id', ctx.tenantId)
-      .select('id, provider, environment, display_label, is_active, updated_at')
+      .select('id, tenant_id, provider, environment, display_label, public_config, webhook_url_hint, is_active, health_status, diagnostics_json, last_tested_at, last_error, created_at, updated_at')
       .maybeSingle();
 
     if (error || !data) {

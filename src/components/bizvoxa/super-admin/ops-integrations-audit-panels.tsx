@@ -7,7 +7,7 @@ import { SupportBookingManager } from './support-booking-manager';
 import { StatusPill, formatDateTime, type TenantRow } from './types';
 
 interface WaRow { id: string; tenantName: string; waba_id: string; phone_number_id: string; status: string; is_coexistence: boolean; }
-interface PayRow { id: string; tenantName: string; provider: string; environment: string; display_label: string; is_active: boolean; }
+interface PayRow { id: string; tenantName: string; provider: string; environment: string; display_label: string; is_active: boolean; health_status?: string; last_error?: string | null; }
 interface ChRow { id: string; tenantName: string; channel: string; status: string; }
 interface CalRow { id: string; tenantName: string; provider: string; external_account_email: string | null; status: string; }
 
@@ -143,7 +143,11 @@ export function IntegrationsPanel() {
           <ul className="mt-3 divide-y divide-border text-xs">
             {pay.length === 0 ? <li className="py-3 text-muted-foreground">No gateway accounts connected yet.</li> : pay.map((p) => (
               <li key={p.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
-                <div><p className="font-semibold">{p.tenantName}</p><p className="font-mono text-[11px] text-muted-foreground">{p.provider} · {p.environment}</p></div>
+                <div>
+                  <p className="font-semibold">{p.tenantName} <span className="font-normal text-muted-foreground">· {p.display_label}</span></p>
+                  <p className="font-mono text-[11px] text-muted-foreground">{p.provider} · {p.environment} · <StatusPill status={p.health_status ?? (p.is_active ? 'active' : 'inactive')} /></p>
+                  {p.last_error && <p className="mt-0.5 max-w-xs text-[10px] text-[#BA1A1A]">{p.last_error}</p>}
+                </div>
                 <div className="flex gap-1.5">
                   <button type="button" disabled={isBusy} onClick={() => void toggle('payment', p.id, !p.is_active)} className="rounded border border-border px-2 py-1 hover:bg-muted">{p.is_active ? 'Disable' : 'Enable'}</button>
                   <button type="button" disabled={isBusy} aria-label={`Delete gateway ${p.provider}`} onClick={() => setConfirmDelete({ kind: 'payment', id: p.id, label: `${p.tenantName} ${p.provider}` })} className="rounded border border-border p-1 text-[#BA1A1A] hover:bg-muted"><Trash2 className="h-3.5 w-3.5" aria-hidden="true" /></button>

@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
 import { Package, RefreshCw, ShoppingBag } from 'lucide-react';
 import { StatusBadge } from '@/components/bizvoxa/status-badge';
 import { useGlobalConfig } from '@/components/bizvoxa/global-config-provider';
@@ -183,11 +184,21 @@ export function CommerceConsole() {
               <li className="py-3 text-muted-foreground">No orders placed yet.</li>
             ) : (
               orders.map((o) => (
-                <li key={o.id} className="flex items-center justify-between py-2.5">
+                <li key={o.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
                   <span className="font-mono text-xs text-foreground">{o.status}</span>
-                  <span className="font-mono text-xs text-foreground">
-                    {formatMinor(o.total_minor, o.currency)}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-xs text-foreground">
+                      {formatMinor(o.total_minor, o.currency)}
+                    </span>
+                    {['draft', 'pending_payment'].includes(o.status) && o.total_minor > 0 && (
+                      <Link
+                        href={`/payments?tab=overview&purposeType=order&purposeId=${encodeURIComponent(o.id)}&amount=${encodeURIComponent((o.total_minor / 100).toFixed(2))}&currency=${encodeURIComponent(o.currency)}&name=${encodeURIComponent(`Order ${o.id.slice(0, 8).toUpperCase()}`)}`}
+                        className="rounded border border-[#006B5C]/40 bg-[#E6F4EE]/60 px-2 py-0.5 text-[11px] font-semibold text-[#00473D] hover:bg-[#E6F4EE]"
+                      >
+                        Collect Payment
+                      </Link>
+                    )}
+                  </div>
                 </li>
               ))
             )}

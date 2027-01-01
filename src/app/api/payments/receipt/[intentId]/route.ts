@@ -45,17 +45,31 @@ export async function GET(
   }
 
   const admin = createServiceClient();
-  const { data: intent } = await admin
+  let isTenantScope = false;
+  const { data: platIntent } = await admin
     .from('platform_payment_intents')
     .select('*')
     .eq('id', intentId)
     .maybeSingle();
 
+  let intent: Record<string, unknown> | null = platIntent;
+  if (!intent) {
+    const { data: tenIntent } = await admin
+      .from('payment_intents')
+      .select('*')
+      .eq('id', intentId)
+      .maybeSingle();
+    if (tenIntent) {
+      intent = tenIntent;
+      isTenantScope = true;
+    }
+  }
+
   if (!intent) return NextResponse.json({ error: 'Receipt not found' }, { status: 404 });
 
   // Authorization check: owning active tenant member OR super_admin
   const [{ data: mem }, { data: role }] = await Promise.all([
-    admin.from('tenant_memberships').select('id').eq('tenant_id', intent.tenant_id).eq('user_id', user.id).eq('is_active', true).maybeSingle(),
+    admin.from('tenant_memberships').select('id').eq('tenant_id', String(intent.tenant_id)).eq('user_id', user.id).eq('is_active', true).maybeSingle(),
     admin.from('platform_role_assignments').select('role').eq('user_id', user.id).eq('role', 'super_admin').maybeSingle(),
   ]);
   if (!mem && !role) {
@@ -70,32 +84,41 @@ export async function GET(
     );
   }
 
-  const [{ data: tenant }, { data: plan }, { data: inv }] = await Promise.all([
-    admin.from('tenants').select('name, slug').eq('id', intent.tenant_id).maybeSingle(),
-    intent.plan_id ? admin.from('plans').select('name').eq('id', intent.plan_id).maybeSingle() : Promise.resolve({ data: null }),
-    intent.platform_invoice_id
-      ? admin.from('platform_invoices').select('invoice_number, total_minor, issued_at').eq('id', intent.platform_invoice_id).maybeSingle()
+  const [{ data: tenant }, { data: plan }, { data: inv }, { data: connMeta }] = await Promise.all([
+    admin.from('tenants').select('name, slug').eq('id', String(intent.tenant_id)).maybeSingle(),
+    !isTenantScope && intent.plan_id
+      ? admin.from('plans').select('name').eq('id', String(intent.plan_id)).maybeSingle()
+      : Promise.resolve({ data: null }),
+    !isTenantScope && intent.platform_invoice_id
+      ? admin.from('platform_invoices').select('invoice_number, total_minor, issued_at').eq('id', String(intent.platform_invoice_id)).maybeSingle()
+      : Promise.resolve({ data: null }),
+    isTenantScope && intent.connection_id
+      ? admin.from('payment_provider_connections').select('provider, display_label').eq('id', String(intent.connection_id)).maybeSingle()
       : Promise.resolve({ data: null }),
   ]);
 
-  const ref = inv?.invoice_number ?? `BVX-${intent.id.slice(0, 8).toUpperCase()}`;
+  if (isTenantScope && connMeta) {
+    intent = { ...intent, provider: connMeta.display_label || connMeta.provider };
+  }
+
+  const ref = inv?.invoice_number ?? `BVX-${String(intent.id).slice(0, 8).toUpperCase()}`;
   const totalMinor = Number(intent.amount_paid_minor || inv?.total_minor || intent.amount_minor || 0);
   const taxMinor = 0;
   const subtotalMinor = totalMinor;
   const currency = String(intent.currency || 'INR').toUpperCase();
-  const dateStr = new Date(intent.verified_at ?? intent.created_at).toLocaleString('en-IN', {
+  const dateStr = new Date(String(intent.verified_at ?? intent.updated_at ?? intent.created_at)).toLocaleString('en-IN', {
     dateStyle: 'medium',
     timeStyle: 'short',
   });
   const txnRef = String(intent.provider_reference_id ?? intent.offline_reference_note ?? intent.idempotency_key ?? '—');
 
   await admin.from('audit_logs').insert({
-    tenant_id: intent.tenant_id,
+    tenant_id: String(intent.tenant_id),
     actor_user_id: user.id,
     actor_platform_role: role ? 'super_admin' : null,
     action: 'receipt.downloaded',
-    target_type: 'platform_payment_intent',
-    target_id: intent.id,
+    target_type: isTenantScope ? 'payment_intent' : 'platform_payment_intent',
+    target_id: String(intent.id),
     metadata: { format, receipt_number: ref },
   });
 
@@ -137,9 +160,9 @@ export async function GET(
       </div>
     </div>
     <table>
-      <tr><td>Company / Workspace</td><td>${esc(tenant?.name ?? intent.tenant_id)}</td></tr>
-      <tr><td>Plan / Purpose</td><td>${esc(plan?.name ?? intent.purpose)} (${esc(intent.billing_interval ?? 'monthly')})</td></tr>
-      <tr><td>Payment Gateway / Method</td><td>${esc(intent.provider)}</td></tr>
+      <tr><td>Company / Workspace</td><td>${esc(String(tenant?.name ?? intent.tenant_id))}</td></tr>
+      <tr><td>Plan / Purpose</td><td>${esc(String(plan?.name ?? intent.purpose ?? intent.purpose_type ?? 'Payment'))} (${esc(String(intent.billing_interval ?? (isTenantScope ? 'one-time' : 'monthly')))})</td></tr>
+      <tr><td>Payment Gateway / Method</td><td>${esc(String(intent.provider ?? 'Workspace Gateway'))}</td></tr>
       <tr><td>Transaction / UTR Ref</td><td>${esc(txnRef)}</td></tr>
       <tr><td>Payment Date &amp; Time</td><td>${esc(dateStr)}</td></tr>
       <tr><td>Subtotal</td><td>${esc(formatMoney(subtotalMinor, currency))}</td></tr>
@@ -168,9 +191,9 @@ export async function GET(
     status: String(intent.status),
     companyName: tenant?.name ?? 'BizVoxa Workspace',
     companySlug: tenant?.slug ?? undefined,
-    planName: plan?.name ?? String(intent.purpose ?? 'Subscription'),
-    billingInterval: String(intent.billing_interval ?? 'monthly'),
-    paymentGateway: String(intent.provider),
+    planName: plan?.name ?? String(intent.purpose ?? intent.purpose_type ?? 'Payment'),
+    billingInterval: String(intent.billing_interval ?? (isTenantScope ? 'one-time' : 'monthly')),
+    paymentGateway: String(intent.provider ?? 'Workspace Gateway'),
     transactionRef: txnRef,
     paidAtLabel: dateStr,
     currency,

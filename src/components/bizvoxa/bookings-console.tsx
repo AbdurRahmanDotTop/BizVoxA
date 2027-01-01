@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
 import QRCode from 'qrcode';
 import {
   CalendarDays,
@@ -1253,6 +1254,14 @@ export function BookingsConsole() {
                           >
                             <MessageCircle className="h-3 w-3" aria-hidden="true" />WhatsApp
                           </a>
+                          {b.status === 'hold' && b.price_minor > 0 && (
+                            <Link
+                              href={`/payments?tab=overview&purposeType=booking&purposeId=${encodeURIComponent(b.id)}&amount=${encodeURIComponent((b.price_minor / 100).toFixed(2))}&currency=${encodeURIComponent(b.currency)}&name=${encodeURIComponent(b.customer_name)}&phone=${encodeURIComponent(b.customer_phone_e164)}${b.customer_email ? `&email=${encodeURIComponent(b.customer_email)}` : ''}`}
+                              className="inline-flex items-center rounded border border-[#006B5C]/40 bg-[#E6F4EE]/60 px-2 py-1 text-xs font-semibold text-[#00473D] hover:bg-[#E6F4EE]"
+                            >
+                              Collect Payment
+                            </Link>
+                          )}
                           {!['cancelled', 'expired', 'completed', 'checked_in', 'refunded'].includes(b.status) && (
                             <button
                               type="button"

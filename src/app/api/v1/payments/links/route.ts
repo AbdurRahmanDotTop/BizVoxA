@@ -7,7 +7,6 @@ import { toErrorResponse } from '@/lib/auth/account';
 import { createClient } from '@/lib/supabase/server';
 import { createServiceClient } from '@/lib/supabase/service';
 import { emitLog } from '@/lib/observability/redact-logger';
-
 import { ALL_PAYMENT_PROVIDERS, GATEWAY_REGISTRY } from '@/lib/payments/registry';
 import {
   GatewayDiagnosticError,
@@ -24,6 +23,7 @@ const CreatePaymentLinkSchema = z.object({
   currency: z.string().regex(/^[A-Z]{3}$/).default('INR'),
   provider: z.enum(ALL_PAYMENT_PROVIDERS as [string, ...string[]]),
   customerName: z.string().trim().min(2).max(120),
+  customerEmail: z.string().trim().email().max(180).optional().or(z.literal('')),
   customerPhone: z.string().trim().min(7).max(24).optional(),
   offlineReferenceNote: z.string().trim().max(400).optional(),
   idempotencyKey: z.string().trim().min(8).max(128),
@@ -35,14 +35,30 @@ export async function GET() {
     const ctx = await requirePermission('payments:read');
     await requireFeature('payment_links_qr', ctx.tenantId);
     const supabase = await createClient();
-    const { data, error } = await supabase
-      .from('payment_intents')
-      .select('id, connection_id, purpose_type, purpose_id, amount_minor, amount_paid_minor, currency, status, provider_reference_id, expires_at, late_payment_review, created_at')
-      .eq('tenant_id', ctx.tenantId)
-      .order('created_at', { ascending: false })
-      .limit(100);
+    const [{ data, error }, { data: conns }] = await Promise.all([
+      supabase
+        .from('payment_intents')
+        .select('id, connection_id, purpose_type, purpose_id, amount_minor, amount_paid_minor, currency, status, provider_reference_id, checkout_url, checkout_mode, last_error_code, last_error_message, expires_at, late_payment_review, created_at')
+        .eq('tenant_id', ctx.tenantId)
+        .order('created_at', { ascending: false })
+        .limit(100),
+      supabase
+        .from('payment_provider_connections')
+        .select('id, provider, display_label, environment')
+        .eq('tenant_id', ctx.tenantId),
+    ]);
     if (error) return NextResponse.json({ error: 'Could not load payment intents' }, { status: 500 });
-    return NextResponse.json({ data: data ?? [] });
+    const connMap = new Map((conns ?? []).map((c) => [c.id, c]));
+    const enriched = (data ?? []).map((row) => {
+      const c = row.connection_id ? connMap.get(row.connection_id) : null;
+      return {
+        ...row,
+        provider: c?.provider ?? null,
+        connection_label: c?.display_label ?? null,
+        environment: c?.environment ?? null,
+      };
+    });
+    return NextResponse.json({ data: enriched });
   } catch (err) {
     return toErrorResponse(err);
   }
@@ -55,7 +71,7 @@ export async function POST(request: NextRequest) {
     const parsed = CreatePaymentLinkSchema.safeParse(await request.json().catch(() => null));
     if (!parsed.success) {
       return NextResponse.json(
-        { error: 'Invalid payment link request', issues: parsed.error.flatten().fieldErrors },
+        { error: parsed.error.issues[0]?.message ?? 'Invalid payment link request', issues: parsed.error.flatten().fieldErrors },
         { status: 400 }
       );
     }
@@ -67,12 +83,12 @@ export async function POST(request: NextRequest) {
 
     const admin = createServiceClient();
 
-    // Prevent cross-tenant connection_id hijacking & load encrypted creds if present!
+    // Prevent cross-tenant connection_id hijacking & auto-select tenant's active gateway when omitted.
     let verifiedConn: DecryptedConnectionRow | null = null;
     if (parsed.data.connectionId) {
       const { data: conn } = await admin
         .from('payment_provider_connections')
-        .select('id, provider, environment, display_label, key_id_enc, key_secret_enc, webhook_secret_enc, public_config, is_active')
+        .select('id, tenant_id, provider, environment, display_label, key_id_enc, key_secret_enc, webhook_secret_enc, public_config, is_active')
         .eq('id', parsed.data.connectionId)
         .eq('tenant_id', ctx.tenantId)
         .eq('provider', providerKey)
@@ -80,7 +96,31 @@ export async function POST(request: NextRequest) {
       if (!conn) {
         return NextResponse.json({ error: 'Gateway connection not found for this workspace.' }, { status: 404 });
       }
+      if (!conn.is_active && !isOffline) {
+        return NextResponse.json({ error: `Gateway "${conn.display_label}" is disabled. Enable it in My Gateways first.` }, { status: 422 });
+      }
       verifiedConn = conn as DecryptedConnectionRow;
+    } else {
+      const { data: candidates } = await admin
+        .from('payment_provider_connections')
+        .select('id, tenant_id, provider, environment, display_label, key_id_enc, key_secret_enc, webhook_secret_enc, public_config, is_active, health_status')
+        .eq('tenant_id', ctx.tenantId)
+        .eq('provider', providerKey)
+        .eq('is_active', true);
+
+      const rank = (h: string | null) => (h === 'operational' ? 0 : h === 'connected' ? 1 : h === 'configured' ? 2 : 3);
+      const best = (candidates ?? []).sort((a, b) => rank(a.health_status) - rank(b.health_status))[0];
+      if (best) {
+        verifiedConn = best as DecryptedConnectionRow;
+      } else if (!isOffline) {
+        return NextResponse.json(
+          {
+            error: `No active ${GATEWAY_REGISTRY[providerKey].name} account connected in your workspace. Connect and test it in the "My Gateways" tab first.`,
+            code: 'GATEWAY_NOT_CONNECTED',
+          },
+          { status: 422 }
+        );
+      }
     }
 
     const { data: intent, error } = await admin
@@ -112,6 +152,7 @@ export async function POST(request: NextRequest) {
       providerReferenceId: string;
       checkoutUrl: string | null;
       gatewayPayloadMeta: Record<string, unknown>;
+      expiresAtIso: string;
     } | null = null;
 
     if (!isOffline && verifiedConn) {
@@ -124,6 +165,7 @@ export async function POST(request: NextRequest) {
           currency: parsed.data.currency,
           description: `Payment (${parsed.data.purposeType}) for ${parsed.data.customerName}`,
           customerName: parsed.data.customerName,
+          customerEmail: parsed.data.customerEmail || undefined,
           customerPhone: parsed.data.customerPhone,
           callbackUrl: `${origin}/payments/result/${publicToken}`,
           cancelUrl: `${origin}/payments/result/${publicToken}?cancelled=1`,
@@ -140,11 +182,27 @@ export async function POST(request: NextRequest) {
             expires_at: session.expiresAtIso,
           })
           .eq('id', intent.id);
+
+        if (session.checkoutUrl) {
+          await admin.from('payment_links').insert({
+            intent_id: intent.id,
+            tenant_id: ctx.tenantId,
+            provider_link_id: session.providerReferenceId,
+            short_url: session.checkoutUrl,
+            expires_at: session.expiresAtIso,
+          });
+        }
       } catch (err) {
         const diag =
           err instanceof GatewayDiagnosticError
             ? err
-            : new GatewayDiagnosticError('SESSION_FAILED', `Could not start ${GATEWAY_REGISTRY[providerKey].name} checkout.`, err instanceof Error ? err.message : 'Unknown', 502, true);
+            : new GatewayDiagnosticError(
+                'SESSION_FAILED',
+                `Could not start ${GATEWAY_REGISTRY[providerKey].name} checkout.`,
+                err instanceof Error ? err.message : 'Unknown',
+                502,
+                true
+              );
         await admin
           .from('payment_intents')
           .update({
@@ -154,7 +212,7 @@ export async function POST(request: NextRequest) {
           })
           .eq('id', intent.id);
         return NextResponse.json(
-          { error: diag.userMessage, errorCode: diag.code, retryable: diag.retryable },
+          { error: diag.userMessage, errorCode: diag.code, adminDiagnostic: diag.adminDiagnostic, retryable: diag.retryable },
           { status: diag.httpStatus }
         );
       }
@@ -178,6 +236,16 @@ export async function POST(request: NextRequest) {
       offlineClaimId = claim?.id ?? null;
     }
 
+    // Link order -> pending_payment when created from an order
+    if (parsed.data.purposeType === 'order' && parsed.data.purposeId) {
+      await admin
+        .from('orders')
+        .update({ status: 'pending_payment', updated_at: new Date().toISOString() })
+        .eq('id', parsed.data.purposeId)
+        .eq('tenant_id', ctx.tenantId)
+        .eq('status', 'draft');
+    }
+
     emitLog('info', 'payment_intent_created', {
       request_id: crypto.randomUUID(),
       tenant_id: ctx.tenantId,
@@ -196,6 +264,7 @@ export async function POST(request: NextRequest) {
         data: {
           ...intent,
           provider: providerKey,
+          connection_label: verifiedConn?.display_label ?? null,
           offlineClaimId,
           statusPagePath: `/payments/result/${publicToken}`,
           checkoutMode: checkoutResult?.checkoutMode ?? (isOffline ? 'manual' : null),
@@ -203,9 +272,7 @@ export async function POST(request: NextRequest) {
           gatewayPayloadMeta: checkoutResult?.gatewayPayloadMeta ?? null,
           sandboxNote: isOffline
             ? 'Offline payment queued in OFFLINE_AWAITING_VERIFICATION. Authorized finance/admin verification required before marking paid.'
-            : checkoutResult
-              ? `Live ${GATEWAY_REGISTRY[providerKey].name} checkout created cleanly.`
-              : 'Connect a merchant account in My Gateways tab to generate live checkout sessions.',
+            : `Live ${GATEWAY_REGISTRY[providerKey].name} checkout created cleanly (${verifiedConn?.environment ?? 'live'}).`,
         },
       },
       { status: 201 }
